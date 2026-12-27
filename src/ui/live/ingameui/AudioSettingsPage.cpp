@@ -67,7 +67,8 @@ void AudioSettingsPage::BuildPage()
       const string endpointName = audioSrc.name ? audioSrc.name : info.name ? info.name : endpointId;
       const string propId = std::format("AudioSource.{}.Gain", endpointId);
       const auto propPropId = Settings::GetRegistry().Register(std::make_unique<VPX::Properties::FloatPropertyDef>(
-         "Player"s, propId, std::format("{} Gain", endpointName), std::format("Volume gain applied to audio from '{}'.", endpointName), true, 0.f, 4.f, 0.f, 1.f));
+         "Player"s, propId, endpointId == "PinMAME" ? "ROM Sound (PinMAME)"s : std::format("{} Sound", endpointName),
+            std::format("Volume of the music, speech and effects from '{}'.\n100% is the level chosen by Auto Volume: change it if this table still needs another balance with the mechanical sounds", endpointName), true, 0.f, 4.f, 0.f, 1.f));
       const uint64_t laneId = audioSrc.id.id;
       AddItem(std::make_unique<InGameUIItem>(
          *Settings::GetRegistry().GetFloatProperty(propPropId), 100.f, "%3.0f %%"s,
@@ -79,8 +80,26 @@ void AudioSettingsPage::BuildPage()
    }
    m_player->m_pluginManager.GetMsgAPI().ReleaseMsgID(getAudioSrcMsgId);
 
+   // Headsets usually have a single stereo output: only show the choices which change something
+   const bool hasDevices = !g_isMobile || m_devices.size() > 1;
+   const bool hasOutputModes = !g_isMobile || m_player->m_audioPlayer->GetPlayfieldChannels() > 2;
    AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Header, "Hardware Setup"s));
 
+   if (g_isMobile)
+      AddItem(std::make_unique<InGameUIItem>("Restart Sound"s, "Select if a part of the sound of the table is missing"s,
+         [this]()
+         {
+            PLOGI << "Sound restarted by the user";
+            m_player->m_audioPlayer = std::make_unique<VPX::AudioPlayer>( //
+               m_player->m_ptable->m_settings.GetPlayer_SoundDeviceBG(), //
+               m_player->m_ptable->m_settings.GetPlayer_SoundDevice(), //
+               static_cast<VPX::SoundConfigTypes>(m_player->m_ptable->m_settings.GetPlayer_Sound3D()));
+            m_player->m_audioPlayer->SetAutoLevel(m_player->m_ptable->m_settings.GetPlayer_BackglassAutoVolume());
+            m_player->UpdateVolume();
+         }));
+
+   if (hasDevices)
+   {
    AddItem(std::make_unique<InGameUIItem>(
               VPX::Properties::EnumPropertyDef(""s, ""s, "Backglass Sound Device"s, "Select backglass sound device"s, false, 0, 0, m_devices), //
               [this]()
@@ -127,7 +146,9 @@ void AudioSettingsPage::BuildPage()
       }, //
       [](Settings& settings) { settings.ResetPlayer_SoundDevice(); }, //
       [this](int v, Settings& settings, bool isTableOverride) { settings.SetPlayer_SoundDevice(m_devices[v], isTableOverride); })).m_excludeFromDefault = true;
+   }
 
+   if (hasOutputModes)
    AddItem(std::make_unique<InGameUIItem>( //
       Settings::m_propPlayer_Sound3D, //
       [this]() { return m_player->m_audioPlayer->GetSoundMode3D(); }, //

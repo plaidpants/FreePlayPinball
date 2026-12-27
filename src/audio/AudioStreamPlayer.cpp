@@ -76,7 +76,8 @@ void AudioStreamPlayer::Enqueue(const uint8_t* buffer, int length)
          for (int i = 0; i < nSamples; ++i)
             m_levelBuffer[i] = static_cast<float>(samples[i]) * (float)(1.0 / 32768.0);
       }
-      m_leveler->Process(m_levelBuffer.data(), nSamples / m_audioSpec.channels, m_audioSpec.channels, m_audioSpec.freq);
+      m_leveler->Process(m_levelBuffer.data(), nSamples / m_audioSpec.channels, m_audioSpec.channels, m_audioSpec.freq, m_userGain);
+      LogState(nSamples);
       if (isFloat)
          SDL_PutAudioStreamData(m_stream, m_levelBuffer.data(), length);
       else
@@ -90,6 +91,23 @@ void AudioStreamPlayer::Enqueue(const uint8_t* buffer, int length)
    else
       SDL_PutAudioStreamData(m_stream, buffer, length);
    m_streamedTotal += length;
+}
+
+// Regular summary, to find why a source is not heard
+void AudioStreamPlayer::LogState(const int nSamples)
+{
+   for (int i = 0; i < nSamples; i++)
+      m_logPeak = max(m_logPeak, fabsf(m_levelBuffer[i]));
+   const int64_t bytesPerSecond = static_cast<int64_t>(m_audioSpec.freq) * SDL_AUDIO_FRAMESIZE(m_audioSpec);
+   const int64_t interval = (m_logCount == 0 ? 2 : m_logCount < 7 ? 10 : 60) * bytesPerSecond;
+   if (static_cast<int64_t>(m_streamedTotal) - m_logPosition < interval && static_cast<int64_t>(m_streamedTotal) >= m_logPosition)
+      return;
+   m_logPosition = static_cast<int64_t>(m_streamedTotal);
+   m_logCount++;
+   PLOGI << "Audio source " << m_name << ": " << m_streamedTotal / bytesPerSecond << "s received at " << m_audioSpec.freq << "Hz x" << m_audioSpec.channels << ", "
+         << (SDL_GetAudioStreamQueued(m_stream) * 1000LL) / bytesPerSecond << "ms waiting, loudness " << m_leveler->GetLoudnessDb() << "dB, automatic gain " << m_leveler->GetGainDb() << "dB, user gain "
+         << m_userGain << ", volume " << m_streamVolume << " x " << m_mainVolume << ", output peak " << m_logPeak;
+   m_logPeak = 0.f;
 }
 
 void AudioStreamPlayer::FlushStream()

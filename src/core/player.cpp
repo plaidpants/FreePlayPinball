@@ -3290,9 +3290,11 @@ void Player::OnAudioSrcChanged(const unsigned int msgId, void *userData, void *m
          const string endpointName = audioSrc.name ? audioSrc.name : info.name ? info.name : endpointId;
          const string propId = std::format("AudioSource.{}.Gain", endpointId);
          const auto propPropId = Settings::GetRegistry().Register(std::make_unique<VPX::Properties::FloatPropertyDef>(
-            "Player"s, propId, std::format("{} Gain", endpointName), std::format("Volume gain applied to audio from '{}'.", endpointName), true, 0.f, 4.f, 0.f, 1.f));
+            "Player"s, propId, endpointId == "PinMAME" ? "ROM Sound (PinMAME)"s : std::format("{} Sound", endpointName),
+            std::format("Volume of the music, speech and effects from '{}'.\n100% is the level chosen by Auto Volume: change it if this table still needs another balance with the mechanical sounds", endpointName), true, 0.f, 4.f, 0.f, 1.f));
          const float persistedVolume = me->m_ptable->m_settings.GetFloat(propPropId);
          me->m_audioLanes[audioSrc.id.id] = { audioSrc, false, persistedVolume };
+         PLOGI << "Audio source added: " << endpointName << ", gain " << persistedVolume;
       }
 
    }
@@ -3317,7 +3319,10 @@ void Player::OnAudioSrcChanged(const unsigned int msgId, void *userData, void *m
    for (const auto &[_, source] : me->m_audioLanes)
       if (source.source.overrideId.id != 0)
          if (auto laneIt = me->m_audioLanes.find(source.source.overrideId.id); laneIt != me->m_audioLanes.end())
+         {
             laneIt->second.overriden = true;
+            PLOGI << "Audio source " << (laneIt->second.source.name ? laneIt->second.source.name : "?") << " is replaced by " << (source.source.name ? source.source.name : "?");
+         }
 }
 
 void Player::OnAudioUpdated(const unsigned int msgId, void *userData, void *msgData)
@@ -3337,7 +3342,8 @@ void Player::OnAudioUpdated(const unsigned int msgId, void *userData, void *msgD
       VPX::AudioPlayer::AudioStreamID const stream = entry->second;
       if (msg.buffer != nullptr && msg.bufferSize != 0)
       {
-         me->m_audioPlayer->SetStreamVolume(stream, msg.volume * laneIt->second.mixerVolume);
+         me->m_audioPlayer->SetStreamVolume(stream, msg.volume);
+         me->m_audioPlayer->SetStreamUserGain(stream, laneIt->second.mixerVolume);
          me->m_audioPlayer->EnqueueStream(stream, msg.buffer, msg.bufferSize);
       }
       else
@@ -3370,7 +3376,8 @@ void Player::OnAudioUpdated(const unsigned int msgId, void *userData, void *msgD
       if (stream)
       {
          lane.streams[msg.streamId.id] = stream;
-         me->m_audioPlayer->SetStreamVolume(stream, msg.volume * laneIt->second.mixerVolume);
+         me->m_audioPlayer->SetStreamVolume(stream, msg.volume);
+         me->m_audioPlayer->SetStreamUserGain(stream, laneIt->second.mixerVolume);
          me->m_audioPlayer->EnqueueStream(stream, msg.buffer, msg.bufferSize);
       }
    }

@@ -48,19 +48,22 @@ public:
    float GetLoudnessDb() const { return m_loudnessDb; }
    float GetActiveTime() const { return m_activeTime; } // Seconds of (non silent) audio evaluated so far
 
-   // Apply to interleaved samples
-   void Process(float* const samples, const int nFrames, const int nChannels, const int sampleRate)
+   // Apply to interleaved samples. The user gain comes in addition to the automatic one, before the limiter for it not to saturate
+   void Process(float* const samples, const int nFrames, const int nChannels, const int sampleRate, const float userGain = 1.f)
    {
       if (nFrames <= 0 || nChannels <= 0 || sampleRate <= 0)
          return;
       std::lock_guard lock(m_mutex);
-      if (!m_enabled)
+      if (!m_enabled && userGain == 1.f && fabsf(m_smoothGain - 1.f) < 1e-3f)
+      {
+         m_smoothGain = m_limiterGain = 1.f;
          return;
+      }
       const int blockSize = std::max(1, sampleRate / 10); // 100ms
       const float highPass = 1.f - std::exp(-2.f * 3.14159265f * 150.f / static_cast<float>(sampleRate)); // Low frequencies are hardly heard, especially on headsets
       const float release = 1.f - std::exp(-1.f / (0.15f * static_cast<float>(sampleRate)));
       const float gainSmoothing = 1.f - std::exp(-1.f / (0.05f * static_cast<float>(sampleRate)));
-      const float targetGain = std::pow(10.f, m_gainDb / 20.f);
+      const float targetGain = (m_enabled ? std::pow(10.f, m_gainDb / 20.f) : 1.f) * userGain;
       constexpr float ceiling = 0.95f;
       for (int i = 0; i < nFrames; i++)
       {
@@ -74,7 +77,7 @@ public:
             energy += (frame[c] - low) * (frame[c] - low);
          }
          m_blockEnergy += energy / static_cast<float>(std::min(nChannels, 2)); // Power of the loudest pair, the other channels being usually silent
-         if (++m_blockFrames >= blockSize)
+         if (++m_blockFrames >= blockSize && m_enabled)
             EndBlock(static_cast<float>(blockSize) / static_cast<float>(sampleRate));
 
          m_smoothGain += (targetGain - m_smoothGain) * gainSmoothing;

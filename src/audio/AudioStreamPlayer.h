@@ -23,6 +23,7 @@ public:
    void SetName(string name) { m_name = std::move(name); }
    void SetStreamVolume(const float volume);
    void SetMainVolume(const float volume);
+   void SetUserGain(const float gain) { m_userGain = gain; } // Applied when enqueuing
    void SetLeveler(std::shared_ptr<LoudnessLeveler> leveler) { m_leveler = std::move(leveler); } // Shared by all the streams of a source
 
 private:
@@ -34,6 +35,12 @@ private:
    float m_mainVolume = 1.f;
    float m_streamVolume = 1.f;
    std::shared_ptr<LoudnessLeveler> m_leveler;
+   float m_userGain = 1.f;
+
+   void LogState(int nSamples);
+   int64_t m_logPosition = 0;
+   int m_logCount = 0;
+   float m_logPeak = 0.f;
    vector<float> m_levelBuffer;
    vector<int16_t> m_levelBuffer16;
    float m_throttling = 1.f;

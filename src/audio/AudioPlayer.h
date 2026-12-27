@@ -80,6 +80,7 @@ public:
    AudioStreamID OpenAudioStream(const string& name, int frequency, int channels, bool isFloat);
    bool IsOpened(const AudioStreamID& stream) const;
    void EnqueueStream(const AudioStreamID& stream, uint8_t* buffer, int length) const;
+   void SetStreamUserGain(const AudioStreamID& stream, const float gain) const;
    void SetStreamVolume(const AudioStreamID& stream, const float volume) const;
    void CloseAudioStream(const AudioStreamID& stream, bool afterEndOfStream);
 
@@ -109,6 +110,7 @@ public:
    // initializes the SDL audio subsystem and retrieves a list of available audio playback devices.
    static vector<AudioDevice> EnumerateAudioDevices();
 
+   int GetPlayfieldChannels() const;
    ma_engine* GetEngine(SoundOutTypes out) const { return out == SoundOutTypes::SNDOUT_TABLE ? m_playfieldEngine.get() : m_backglassEngine.get(); }
 
 private:

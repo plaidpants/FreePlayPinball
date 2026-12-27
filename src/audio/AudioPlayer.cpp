@@ -479,6 +479,12 @@ void AudioPlayer::EnqueueStream(const AudioStreamID& stream, uint8_t* buffer, in
    stream->Enqueue(buffer, length);
 }
 
+void AudioPlayer::SetStreamUserGain(const AudioStreamID& stream, const float gain) const {
+   stream->SetUserGain(gain);
+}
+
+int AudioPlayer::GetPlayfieldChannels() const { return m_playfieldEngine ? static_cast<int>(ma_engine_get_channels(m_playfieldEngine.get())) : 0; }
+
 void AudioPlayer::SetStreamVolume(const AudioStreamID& stream, const float volume) const {
    stream->SetStreamVolume(volume);
 }
