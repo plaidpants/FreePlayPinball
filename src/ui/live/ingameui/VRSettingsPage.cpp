@@ -99,13 +99,24 @@ void VRSettingsPage::BuildPage()
          m_player->m_ptable->m_settings.SetPlayer_ScreenPlayerY(v, false);
       })).m_excludeFromDefault = true;
 
+   // On headsets with passthrough, this is only a part of what the mixed reality switch of the home page does
+   #ifdef ENABLE_XR
+   const bool hasMixedRealitySwitch = m_player->m_vrDevice->IsPassthroughSupported();
+   #else
+   constexpr bool hasMixedRealitySwitch = false;
+   #endif
+   if (!hasMixedRealitySwitch)
+   {
    AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Header, "Augmented Reality"s));
 
    AddItem(std::make_unique<InGameUIItem>( //
       Settings::m_propPlayerVR_UsePassthroughColor, //
       [this]() { return m_player->m_renderer->m_vrApplyColorKey; }, //
       [this](bool v) { m_player->m_renderer->m_vrApplyColorKey = v; }));
+   }
 
+   if (!g_isMobile) // Headsets have a lighting page
+   {
    AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Header, "Lighting"s));
 
    AddItem(std::make_unique<InGameUIItem>( //
@@ -125,6 +136,7 @@ void VRSettingsPage::BuildPage()
          m_player->m_renderer->m_roomLight.m_level = v;
          m_player->m_renderer->MarkShaderDirty();
       }));
+   }
 
    AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Header, "Miscellaneous Settings"s));
 
@@ -161,6 +173,8 @@ void VRSettingsPage::BuildPage()
       [this](int, int v) { m_player->m_vrDevice->SetDisplayRefreshRateMode(v); }));
 #endif
 
+   if (!g_isMobile) // There is no window to preview in
+   {
    AddItem(std::make_unique<InGameUIItem>( //
       Settings::m_propPlayer_VRPreview, //
       [this]() { return static_cast<int>(m_player->m_renderer->m_vrPreview); }, //
@@ -170,6 +184,7 @@ void VRSettingsPage::BuildPage()
       Settings::m_propPlayerVR_ShrinkPreview, //
       [this]() { return m_player->m_renderer->m_vrPreviewShrink; }, //
       [this](bool v) { m_player->m_renderer->m_vrPreviewShrink = v; }));
+   }
 
 #ifdef ENABLE_XR
    AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Header, "Cabinet positioning using controllers"s));

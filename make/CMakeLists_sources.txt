@@ -398,6 +398,8 @@ set(VPX_SOURCES
    src/ui/live/ingameui/TableOptionsPage.cpp
    src/ui/live/ingameui/TableRulesPage.h
    src/ui/live/ingameui/TableRulesPage.cpp
+   src/ui/live/ingameui/LightingSettingsPage.h
+   src/ui/live/ingameui/LightingSettingsPage.cpp
    src/ui/live/ingameui/VRSettingsPage.h
    src/ui/live/ingameui/VRSettingsPage.cpp
    src/ui/live/ingameui/SystemInfoPage.h
@@ -435,6 +437,8 @@ set(VPX_SOURCES
    src/utils/eventproxy.h
    src/utils/JitterRecorder.cpp
    src/utils/JitterRecorder.h
+   src/utils/TimeZoneLocation.cpp
+   src/utils/TimeZoneLocation.h
    src/utils/wintimer.cpp
    src/utils/wintimer.h
    src/utils/ushock_output.cpp

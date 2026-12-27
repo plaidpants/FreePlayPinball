@@ -19,6 +19,7 @@
 #include "renderer/RenderDevice.h"
 #include "renderer/VRDevice.h"
 #include "renderer/trace.h"
+#include "utils/TimeZoneLocation.h"
 #include "ui/live/LiveUI.h"
 #include "utils/color.h"
 
@@ -424,14 +425,39 @@ Renderer::SceneLighting::SceneLighting(PinTable* const table)
    m_mode = m_table->m_settings.GetPlayer_OverrideTableEmissionScale() ?
       m_table->m_settings.GetPlayer_DynamicDayNight() ? Mode::DayNight : Mode::User
       : Mode::Table;
+   if (float latitude, longitude; GetTimeZoneLocation(GetTimeZoneName(), latitude, longitude))
+   {
+      Settings::SetPlayer_Latitude_Default(latitude);
+      Settings::SetPlayer_Longitude_Default(longitude);
+   }
    m_latitude = m_table->m_settings.GetPlayer_Latitude();
    m_longitude = m_table->m_settings.GetPlayer_Longitude();
    m_userLightLevel = m_table->m_settings.GetPlayer_EmissionScale();
    Update();
 }
 
+float Renderer::SceneLighting::GetRoomScale() const
+{
+   switch (m_mode)
+   {
+   case Mode::DayNight: return m_emissionScale;
+   case Mode::User: return m_table->m_globalEmissionScale > 0.f ? min(1.f, m_emissionScale / m_table->m_globalEmissionScale) : 1.f;
+   default: return 1.f;
+   }
+}
+
+bool Renderer::SceneLighting::Refresh()
+{
+   if (m_mode != Mode::DayNight || msec() - m_lastUpdateMs < 60000)
+      return false;
+   const float previous = m_emissionScale;
+   Update();
+   return m_emissionScale != previous;
+}
+
 void Renderer::SceneLighting::Update()
 {
+   m_lastUpdateMs = msec();
 #ifndef ENABLE_BGFX
    if (g_app->m_bgles) // Overriden from command line
    {
@@ -464,7 +490,8 @@ void Renderer::SceneLighting::Update()
       const double sset = SunsetSunriseLocalTime(local_hour.tm_mday, local_hour.tm_mon + 1, local_hour.tm_year + 1900, rlong, rlat, false);
       const double srise = SunsetSunriseLocalTime(local_hour.tm_mday, local_hour.tm_mon + 1, local_hour.tm_year + 1900, rlong, rlat, true);
 
-      const double cur = local_hour.tm_hour + local_hour.tm_min / 60.0;
+      double cur = local_hour.tm_hour + local_hour.tm_min / 60.0;
+      cur = srise + fmod(cur - srise + 48., 24.); // Time since the last sunrise, which may be given for another day where the local time is far from the solar one
 
       const float factor = (float)(sin(M_PI * saturate((cur - srise) / (sset - srise))) //!! leave space before sunrise and after sunset?
          * sqrt(tr / max_tr)); //!! magic, "emulates" that shorter days are usually also "darker",cloudier,whatever in most regions
@@ -1170,6 +1197,8 @@ Vertex2D Renderer::BackdropToClip(const Vertex2D& pos) const
 
 void Renderer::SetupShaders()
 {
+   if (m_stereo3D == STEREO_VR && m_sceneLighting.Refresh()) // Otherwise, static parts would have to be rendered again
+      m_shaderDirty = true;
    const bool isRoomLightOn = m_stereo3D == STEREO_VR && m_roomLight.m_level > 0.f
       && (m_roomLight.m_mode == RoomLight::Mode::Always || (m_roomLight.m_mode == RoomLight::Mode::MixedReality && m_vrApplyColorKey));
    if (!m_shaderDirty && isRoomLightOn == m_isRoomLightOn)
@@ -1225,7 +1254,7 @@ void Renderer::SetupShaders()
    if (m_isRoomLightOn)
    {
       const float tableLight = m_envIrradiance * envEmissionScale_TexWidth.x;
-      const float fill = max(0.f, m_roomLight.m_level - tableLight);
+      const float fill = max(0.f, m_roomLight.m_level * m_sceneLighting.GetRoomScale() - tableLight);
       constexpr float ambientPart = 0.4f; // The remaining part comes from the lamps, which gives some shape to the parts
       const float ambient = fill * ambientPart / static_cast<float>(MAX_LIGHT_SOURCES);
       roomAmbientRange = vec4(ambient, ambient, ambient, 20000.f); // Far enough for the falloff to be the natural one

@@ -263,7 +263,7 @@ double EquationOfTimeRadian(const double dayAngle) // radian
 
 inline double DayDurationHalfRadian(const double declination, const double rlat) // radian, result radian*0.5
 {
-    return acos(-tan(rlat) * tan(declination));
+    return acos(clamp(-tan(rlat) * tan(declination), -0.999999, 0.999999)); // The sun does not rise or set every day near the poles
 }
 
 inline double DayDurationHours(const double declination, const double rlat) // radian
@@ -289,8 +289,10 @@ double LocalTimeAdjust()
     tm local_hour;
     localtime_s(&local_hour, &hour_machine);
 
-    const int dif = local_hour.tm_hour - gmt_hour.tm_hour;
-    return (dif < -12) ? dif + 24 : dif;
+    // The dates may differ, and some time zones are not a whole number of hours away (offsets go from -12 to +14 hours)
+    const int dif = (local_hour.tm_hour - gmt_hour.tm_hour) * 60 + local_hour.tm_min - gmt_hour.tm_min;
+    const int days = local_hour.tm_year != gmt_hour.tm_year ? local_hour.tm_year - gmt_hour.tm_year : local_hour.tm_yday - gmt_hour.tm_yday;
+    return (dif + days * 24 * 60) / 60.;
 }
 
 // Decimal hour of sunset/sunrise: result in local hour

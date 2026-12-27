@@ -160,11 +160,11 @@ PropBool(Player, SSRefl, "Additive Screen Space Reflection"s, "Add global reflec
 PropBool(Player, HDRDisableToneMapper, "Disable tonemapping on HDR display"s, "Do not perform tonemapping when rendering on a high dynamic range (HDR) capable monitor/gfxboard/OS"s, true);
 PropFloat(Player, HDRGlobalExposure, "HDR Display Global Exposure"s, "Global exposure scale multiplier for high dynamic range (HDR) capable monitors"s, 0.f, 5.f, 1.f);
 PropBool(Player, ForceBloomOff, "Disable Bloom"s, "Disable postprocessed bloom filter"s, false);
-PropFloat(Player, BloomScale, "Bloom Strength"s, "Strength of the glow around bright lights, relatively to the one chosen by the author of the table (100%).\nLower it for tables whose lights are overexposed"s, 0.f, 2.f, 1.f);
+PropFloat(Player, BloomScale, "Bloom Strength"s, "Strength of the glow around bright lights, relatively to the one chosen by the author of the table (100%). 0% switches it off.\nLower it for tables whose lights are overexposed"s, 0.f, 2.f, 1.f);
 PropFloat(Player, MaxLight, "Maximum Light"s, "Limit the brightness of the lights, keeping their color instead of letting them burn to white. The rest of the table is not changed (100% = no limit)"s, 0.2f, 1.f, 1.f);
 PropBool(Player, ForceMotionBlurOff, "Disable Motion Blur"s, "Disable ball motion blur.\nThis feature is BGFX only (and not supported in VR or headtracking)"s, false);
 PropBool(Player, ForceAnisotropicFiltering, "Force Anisotropic Filtering"s, "Force anisotropic filtering for better rendering quality/texture clarity at the cost of a bit of performance"s, true);
-PropBool(Player, CompressTextures, "Compress Textures"s, "Automatically compress textures for better performance. On mobile, this is only done the first time a table is played"s, g_isMobile);
+PropBool(Player, CompressTextures, "Compress Textures"s, g_isMobile ? "Keep the images of the table in the compressed format of the headset (ASTC): they take less memory and are drawn faster. This is done once, the first time a table is played"s : "Automatically compress textures for better performance"s, g_isMobile);
 PropBool(Player, UseNVidiaAPI, "Alternative Depth Buffer"s, "Use NVidia API to manage Depth Buffer on a DirectX 9 build. May solve some rendering issues"s, false);
 PropBool(Player, SoftwareVertexProcessing, "Software Vertex Processing"s, "Activate this on a DirectX 9 build, if you have issues using an old Intel graphics chip"s, false);
 PropBool(Player, DisableAO, "Disable Ambient Occlusion"s, ""s, g_isMobile); // Mobile/standalone headsets: AO is too costly at VR resolutions
@@ -268,7 +268,7 @@ PropBool(PlayerVR, AddBackglass, "Add Backglass"s, "Add a default backglass disp
 PropBool(PlayerVR, BlockStartDuringPlay, "Block Start During Play"s, "Ignore short Start presses while a ball is moving (hold Start for 1 second to confirm), to avoid adding players by accident"s, true);
 PropBool(PlayerVR, HideRoom, "Hide VR Room"s, "Hide the VR room of the table, keeping only the machine (always hidden in mixed reality)"s, false);
 PropEnum(PlayerVR, RoomLight, "Room Light"s, "Light the table with 2 lamps above it, as in a lit room, in addition to its own lights. It only fills what is missing: tables which are already well lit do not change"s, int, 2, "Off"s, "In mixed reality"s, "Always"s);
-PropFloat(PlayerVR, RoomLightLevel, "Room Light Level"s, "Brightness of the room light. Raise it if the table looks darker than your room"s, 0.f, 4.f, 0.5f);
+PropFloat(PlayerVR, RoomLightLevel, "Room Light Level"s, "Brightness of the room light. Raise it if the table looks darker than your room. It follows Scene Lighting when this one is darker than the default of the table"s, 0.f, 4.f, 0.5f);
 PropBool(PlayerVR, EnableTableRoom, "Use Table VR Cabinet"s, "Automatically turn on the VR cabinet, backglass and room of the tables which need it to be enabled in their script. Applied when loading a table"s, true);
 PropBool(PlayerVR, DesktopBackdropBackglass, "Backglass from Desktop Backdrop"s, "For tables not designed for VR, show a backglass rebuilt from the desktop backdrop (art and EM score reels)"s, true);
 PropFloatDyn(PlayerVR, ControllerCabYOffset, "Cabinet Y Offset"s, "Y offset to apply when using controller view centering"s, -150.f, 50.f, 0.f);
@@ -664,8 +664,8 @@ PropFloat(Player, ScreenPlayerZ, "Player Z"s, "Player Z position in real world, 
 PropBool(Player, OverrideTableEmissionScale, "Override Table Light Level"s, "Replace default table light level by a fixed/custom one"s, false);
 PropFloatDyn(Player, EmissionScale, "Day/Night"s, "Select a custom ambient lighting level, ranging from daylight to night time"s, 0.f, 1.f, 1.f);
 PropBool(Player, DynamicDayNight, "Use Automatic Light Level"s, "Automatically compute/match scene lighting based on geographic coordinates/localized sun position"s, false);
-PropFloat(Player, Latitude, "Latitude"s, "Local geographic latitude used to derive the sun position for automatically computed/matching scene lighting"s, -90.f, 90.f, 52.52f);
-PropFloat(Player, Longitude, "Longitude"s, "Local geographic longitude used to derive the sun position for automatically computed/matching scene lighting"s, -180.f, 180.f, 13.37f);
+PropFloatDyn(Player, Latitude, "Latitude"s, "Local geographic latitude used to derive the sun position for automatically computed/matching scene lighting"s, -90.f, 90.f, 52.52f);
+PropFloatDyn(Player, Longitude, "Longitude"s, "Local geographic longitude used to derive the sun position for automatically computed/matching scene lighting"s, -180.f, 180.f, 13.37f);
 
 // Debugging & Live editing settings
 PropBool(Editor, ThrowBallsAlwaysOn, "Throw Balls Always On"s, "Permanently enable 'throw ball' debugging mode"s, false);

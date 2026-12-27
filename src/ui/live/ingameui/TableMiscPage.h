@@ -16,6 +16,7 @@ public:
 
 private:
    void BuildPage() override;
+   void BuildLightingItems();
    void RequestDynamicRendererUpdate();
 
    unsigned int m_difficultyNotification = 0; 

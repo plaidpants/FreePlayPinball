@@ -74,6 +74,7 @@ void InputSettingsPage::BuildPage()
       [this](float, float v) { m_player->m_pininput.SetBallBallRumbleStrength(v); }));
    // FIXME deprecated, just remove
    // TODO this property is directly persisted. It does not follow the overall UI design: App/Table/Live state => Implement live state (will also enable table override)
+   if (!g_isMobile) // Needs a keyboard
    AddItem(std::make_unique<InGameUIItem>( //
       Settings::m_propPlayer_EnableCameraModeFlyAround, //
       [this]() { return m_player->m_ptable->m_settings.GetPlayer_EnableCameraModeFlyAround(); }, //

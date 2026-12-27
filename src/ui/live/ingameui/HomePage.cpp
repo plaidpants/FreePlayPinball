@@ -136,7 +136,11 @@ void HomePage::BuildPage()
    else
       AddItem(std::make_unique<InGameUIItem>("Point Of View"s, ""s, "settings/pov"s));
 
-   AddItem(std::make_unique<InGameUIItem>("Generic Options"s, ""s, "table/general"s));
+   const bool isHeadset = g_isMobile && m_player->m_vrDevice;
+   if (isHeadset)
+      AddItem(std::make_unique<InGameUIItem>("Lighting"s, ""s, "settings/lighting"s));
+
+   AddItem(std::make_unique<InGameUIItem>(isHeadset ? "Difficulty"s : "Generic Options"s, ""s, "table/general"s)); // The other generic options are in the lighting page
 
    if (m_player->m_ptable->TournamentModePossible())
       AddItem(std::make_unique<InGameUIItem>("Generate Tournament File"s, ""s,
@@ -210,7 +214,8 @@ void HomePage::BuildPage()
 
    AddItem(std::make_unique<InGameUIItem>("Nudge & Tilt Settings"s, ""s, "settings/nudge"s));
 
-   AddItem(std::make_unique<InGameUIItem>("Cabinet Settings"s, ""s, "settings/cabinet"s));
+   if (!isHeadset) // The ones which are used in VR are in the VR page
+      AddItem(std::make_unique<InGameUIItem>("Cabinet Settings"s, ""s, "settings/cabinet"s));
 
    AddItem(std::make_unique<InGameUIItem>("Alpha/DMD Profile Settings"s, ""s, "settings/display_profiles"s));
 

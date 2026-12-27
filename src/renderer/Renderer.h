@@ -137,10 +137,17 @@ public:
 
       float GetGlobalEmissionScale() const { return m_emissionScale; }
 
+      // How much darker than usual the room is, for its lights to follow: otherwise they would compensate a lighting made darker on purpose
+      float GetRoomScale() const;
+
+      // To be called regularly, as the sun moves. Returns true if the lighting has changed
+      bool Refresh();
+
    private:
       void Update();
 
       float m_emissionScale = 0.f;
+      uint32_t m_lastUpdateMs = 0;
 
       PinTable* const m_table;
       Mode m_mode = Mode::Table;

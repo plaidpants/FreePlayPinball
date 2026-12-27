@@ -42,6 +42,26 @@ void TableMiscPage::RequestDynamicRendererUpdate()
 
 void TableMiscPage::BuildPage()
 {
+   // On headsets, the lighting has its own page
+   if (!(g_isMobile && m_player->m_vrDevice))
+      BuildLightingItems();
+
+   // Difficulty, always saved as a table override setting if different from table embedded value
+   Settings::SetTableOverride_Difficulty_Default(m_player->m_ptable->m_difficulty);
+   AddItem(std::make_unique<InGameUIItem>( //
+      Settings::m_propTableOverride_Difficulty, 100.f, "%4.1f %%"s, //
+      [this]() { return m_player->m_ptable->m_globalDifficulty; }, //
+      [this](float, float v)
+      {
+         m_player->m_ptable->m_globalDifficulty = v;
+         m_player->m_ptable->FireOptionEvent(PinTable::OptionEventType::Changed);
+         m_difficultyNotification
+            = m_player->m_liveUI->PushNotification("You have changed the difficulty level\nThis change will only be applied after restart."s, 5000, m_difficultyNotification);
+      }));
+}
+
+void TableMiscPage::BuildLightingItems()
+{
    // Tonemapper, as a table override, if not using WCG display tonemapper
    if (!m_player->m_renderer->m_HDRforceDisableToneMapper || !m_player->m_playfieldWnd->IsWCGBackBuffer())
    {
@@ -127,19 +147,6 @@ void TableMiscPage::BuildPage()
                RequestDynamicRendererUpdate();
             }));
       }
-
-      // Difficulty, always saved as a table override setting if different from table embedded value
-      Settings::SetTableOverride_Difficulty_Default(m_player->m_ptable->m_difficulty);
-      AddItem(std::make_unique<InGameUIItem>( //
-         Settings::m_propTableOverride_Difficulty, 100.f, "%4.1f %%"s, //
-         [this]() { return m_player->m_ptable->m_globalDifficulty; }, //
-         [this](float, float v)
-         {
-            m_player->m_ptable->m_globalDifficulty = v;
-            m_player->m_ptable->FireOptionEvent(PinTable::OptionEventType::Changed);
-            m_difficultyNotification
-               = m_player->m_liveUI->PushNotification("You have changed the difficulty level\nThis change will only be applied after restart."s, 5000, m_difficultyNotification);
-         }));
    }
 }
 

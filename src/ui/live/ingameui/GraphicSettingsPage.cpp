@@ -41,8 +41,14 @@ void GraphicSettingsPage::BuildPage()
    constexpr bool isBGFX = true;
 #endif
 
+   // Standalone headsets: do not show what has no effect there (display of a computer, features which are not available in VR), nor what is in another page.
+   // The view mode only has an effect on what the script of some tables shows, so it is still there if it was changed
+   const bool isHeadset = g_isMobile && m_player->m_vrDevice;
+
    //////////////////////////////////////////////////////////////////////////////////////////////////
 
+   if (!isHeadset || m_player->m_ptable->GetViewMode() != ViewSetupID::BG_DESKTOP)
+   {
    AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Header, "View mode"s));
 
    AddItem(std::make_unique<InGameUIItem>( //
@@ -87,19 +93,17 @@ void GraphicSettingsPage::BuildPage()
             }));
       }
    }
+   }
 
 
    //////////////////////////////////////////////////////////////////////////////////////////////////
 
+   if (!isHeadset)
+   {
    AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Header, "Graphics backend"s));
 
 #ifdef ENABLE_BGFX
    // TODO this property is directly persisted. It does not follow the overall UI design: App/Table/Live state => Implement live state (will also enable table override)
-   #if defined(ENABLE_XR) && BX_PLATFORM_ANDROID
-   if (m_player->IsVR())
-      AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Info, "The graphics backend is selected by the VR runtime: " + string(bgfx::getRendererName(bgfx::getRendererType()))));
-   else
-   #endif
    if (vector<string> renderers = RenderDevice::GetSelectableBackendNames(); !renderers.empty())
    {
       // "Default" first: an unset or unknown GfxBackend resolves to index 0 below (max(0, -1)), so without
@@ -245,6 +249,7 @@ void GraphicSettingsPage::BuildPage()
          m_notificationId = m_player->m_liveUI->PushNotification("This change will be applied after restarting the player."s, 3000, m_notificationId);
       }));
 #endif
+   }
 
 
    //////////////////////////////////////////////////////////////////////////////////////////////////
@@ -372,19 +377,21 @@ void GraphicSettingsPage::BuildPage()
 
    //////////////////////////////////////////////////////////////////////////////////////////////////
 
-   AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Header, "Miscellaneous features"s));
-
    if (m_player->m_ptable->m_enableSSR && m_player->m_ptable->m_SSRScale > 0.f && m_player->m_renderer->m_renderDevice->DepthBufferReadBackAvailable())
+   {
+      AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Header, "Miscellaneous features"s));
       AddItem(std::make_unique<InGameUIItem>( //
          Settings::m_propPlayer_SSRefl, //
          [this]() { return m_player->m_renderer->HasAdditiveScreenSpaceReflection(); }, //
          [this](bool v) { m_player->m_renderer->EnableAdditiveScreenSpaceReflection(v); }));
+   }
 
    //////////////////////////////////////////////////////////////////////////////////////////////////
 
    AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Header, "Performance & Troubleshooting"s));
 
    // TODO this property is directly persisted. It does not follow the overall UI design: App/Table/Live state => Implement live state (will also enable table override)
+   if (!m_player->m_vrDevice /* Not available in VR, see GetAOMode */)
    AddItem(std::make_unique<InGameUIItem>(
       VPX::Properties::EnumPropertyDef(""s, ""s, "Ambient Occlusion"s,
          "Limit the quality of ambient occlusion for better performance.\r\nDynamic is the better with contact shadows for dynamic objects but higher performance requirements"s, false, 0, 0,
@@ -447,12 +454,14 @@ void GraphicSettingsPage::BuildPage()
          m_notificationId = m_player->m_liveUI->PushNotification("This change will be applied after restarting the player."s, 3000, m_notificationId);
       }));
 
+   if (!isHeadset)
    AddItem(std::make_unique<InGameUIItem>( //
       Settings::m_propPlayer_HDRDisableToneMapper, //
       [this]() { return m_player->m_renderer->m_HDRforceDisableToneMapper; }, //
       [this](bool v) { m_player->m_renderer->m_HDRforceDisableToneMapper = v; }));
 
    // TODO this property is directly persisted. It does not follow the overall UI design: App/Table/Live state => Implement live state (will also enable table override)
+   if (!isHeadset)
    AddItem(std::make_unique<InGameUIItem>( //
       Settings::m_propPlayer_HDRGlobalExposure, 1.f, "%4.2f"s, //
       [this]() { return m_player->m_ptable->m_settings.GetPlayer_HDRGlobalExposure(); }, //
@@ -473,6 +482,7 @@ void GraphicSettingsPage::BuildPage()
       }));
 
    // TODO this property is directly persisted. It does not follow the overall UI design: App/Table/Live state => Implement live state (will also enable table override)
+   if (!isHeadset)
    AddItem(std::make_unique<InGameUIItem>( //
       Settings::m_propPlayer_UseNVidiaAPI, //
       [this]() { return m_player->m_ptable->m_settings.GetPlayer_UseNVidiaAPI(); }, //
@@ -488,22 +498,19 @@ void GraphicSettingsPage::BuildPage()
       [this](bool v) { m_player->m_renderer->SetAnisoFiltering(v); }));
 
    // FIXME this conflicts with HDR forcing bloom off
+   if (!isHeadset)
    AddItem(std::make_unique<InGameUIItem>( //
       Settings::m_propPlayer_ForceBloomOff, //
       [this]() { return m_player->m_renderer->m_bloomOff; }, //
       [this](bool v) { m_player->m_renderer->m_bloomOff = v; }));
 
+   if (!isHeadset)
    AddItem(std::make_unique<InGameUIItem>( //
       Settings::m_propPlayer_BloomScale, 100.f, "%3.0f %%"s, //
       [this]() { return m_player->m_renderer->m_bloomScale; }, //
       [this](float, float v) { m_player->m_renderer->m_bloomScale = v; }));
 
-   if (g_isAndroid && m_player->m_vrDevice)
-      AddItem(std::make_unique<InGameUIItem>( //
-         Settings::m_propPlayer_MaxLight, 100.f, "%3.0f %%"s, //
-         [this]() { return m_player->m_renderer->m_maxLight; }, //
-         [this](float, float v) { m_player->m_renderer->m_maxLight = v; }));
-
+   if (!isHeadset)
    AddItem(std::make_unique<InGameUIItem>( //
       Settings::m_propPlayer_ForceMotionBlurOff, //
       [this]() { return m_player->m_renderer->m_motionBlurOff; }, //
