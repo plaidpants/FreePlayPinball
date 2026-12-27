@@ -131,6 +131,7 @@
 #include <atomic>
 #include <mutex>
 #include "VRUIPanel.h"
+#include "VRTableGrab.h"
 #include "VRAutoResolution.h"
 #include "VRViewMargin.h"
 
@@ -146,9 +147,16 @@ public:
    unsigned int GetEyeHeight() const { return m_eyeHeight; }
    
    float GetLockbarWidth() const { return m_lockbarWidth; }
-   void SetLockbarWidth(float width) { m_lockbarWidth = width; m_worldDirty = true; }
+   void SetLockbarWidth(float width) { m_lockbarWidth = width; m_fitLockbar = true; m_worldDirty = true; }
    float GetLockbarHeight() const { return m_lockbarHeight; }
-   void SetLockbarHeight(float height) { m_lockbarHeight = height; m_worldDirty = true; }
+   void SetLockbarHeight(float height) { m_lockbarHeight = height; m_fitLockbar = true; m_worldDirty = true; }
+   // Either the table is adjusted to fit a real lockbar (width & height), or it has the size of the real machine multiplied by a scale
+   bool IsFitLockbar() const { return m_fitLockbar; }
+   void SetFitLockbar(bool fit) { m_fitLockbar = fit; m_worldDirty = true; }
+   float GetTableScale() const { return m_fitLockbar ? m_scale : m_tableScale; }
+   void SetTableScale(float scale);
+   // Stand the table on the real floor, and make it level
+   void PlaceOnFloor();
    bool IsLockFeetToGround() const { return m_lockFeetToGround; }
    void SetLockFeetToGround(bool lock) { m_lockFeetToGround = lock; m_worldDirty = true; }
 
@@ -173,6 +181,10 @@ private:
    unsigned int m_eyeHeight = 1020;
 
    float m_scale = 1.0f;
+   float m_tableScale = 1.0f; // Size relative to the real machine, when not fitting a real lockbar
+   bool m_fitLockbar = true;
+   float ComputeScale() const;
+   float GetStandingLockbarHeight(float scale) const; // Height of the lockbar when the table stands on the floor, in cm
    float m_lockbarWidth = 57.0f; // Real world width of the lockbar in cm
    float m_lockbarHeight = 85.0f; // Real world height (from ground) of the lockbar in cm
    bool m_lockFeetToGround = true;
@@ -203,6 +215,14 @@ public:
    void SetDisplayRefreshRateMode(int mode);
    // Mixed reality (Meta Quest passthrough behind the rendered scene, the scene background being transparent)
    bool IsPassthroughSupported() const { return m_passthroughAvailable; }
+   // In mixed reality, let the real objects which are in front of the table hide it. Needs a permission, which is asked to the user when enabling it
+   bool IsRealOcclusionSupported() const { return m_passthroughAvailable && m_environmentDepthSupported; }
+   bool IsRealOcclusionEnabled() const { return m_realOcclusionEnabled; }
+   void SetRealOcclusionEnabled(bool enable);
+   const class XREnvironmentDepth* GetEnvironmentDepth() const { return m_environmentDepth.get(); }
+   // Setup the shader which shows the real room behind the table. Returns false if only color keying is available
+   bool SetupPassthroughShader(class Shader* shader) const;
+   bool IsFloorKnown() const { return m_floorKnown; }
    bool IsPassthroughEnabled() const { return m_passthroughEnabled; }
    bool SetPassthroughEnabled(bool enable); // Returns false if passthrough is not available. Applied by the render thread
    bool IsOpenXRReady() const { return m_xrInstance != XR_NULL_HANDLE; }
@@ -247,6 +267,7 @@ public:
    {
       bool tracked = false; // Seen by the headset (or by its own sensors), so the position can be trusted
       Vertex3Ds position; // Tracking space, in meters
+      XrQuaternionf orientation { 0.f, 0.f, 0.f, 1.f };
    };
    void EnableControllerTracking(const bool enable) { m_trackControllers = enable; }
    void GetControllerPoses(ControllerPose& left, ControllerPose& right) const;
@@ -324,6 +345,10 @@ private:
    std::atomic<bool> m_controllersSwapped = false;
    bool m_lockbarSetByControllers = false; // Lockbar size/height were overriden by controller view centering (restored from settings on recentering)
    ViewAdjustMode m_viewAdjustMode = ViewAdjustMode::None;
+   std::atomic<bool> m_grabEnabled = false; // In the view adjust modes, the table is moved by holding it with the grips
+   VRTableGrab m_tableGrab; // Render thread
+   void UpdateTableGrab(); // Render thread
+   bool m_floorKnown = false; // Height 0 of the tracking space is the real floor
    XrSpace m_leftControllerSpace = XR_NULL_HANDLE;
    XrSpace m_rightControllerSpace = XR_NULL_HANDLE;
 
@@ -410,6 +435,10 @@ private:
    std::atomic<bool> m_passthroughEnabled = false; // Requested state
    uint32_t m_passthroughShutdownTime = 0;
    void UpdatePassthrough();
+   bool m_environmentDepthExtensionSupported = false;
+   bool m_environmentDepthSupported = false;
+   std::atomic<bool> m_realOcclusionEnabled = false; // Requested state
+   std::unique_ptr<class XREnvironmentDepth> m_environmentDepth; // Render thread
    void DestroyPassthroughLayer();
    void DestroyPassthrough();
 

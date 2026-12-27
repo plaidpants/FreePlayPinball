@@ -13,6 +13,9 @@
     <uses-permission android:name="org.khronos.openxr.permission.OPENXR" />
     <uses-permission android:name="org.khronos.openxr.permission.OPENXR_SYSTEM" />
 
+    <!-- Depth of the real room, for real objects to hide the table in mixed reality. Only asked to the user when enabling this option -->
+    <uses-permission android:name="com.oculus.permission.USE_SCENE" />
+
     <!-- Let the Khronos loader find the runtime through the broker (Android 11+ package visibility) -->
     <queries>
         <provider android:authorities="org.khronos.openxr.runtime_broker;org.khronos.openxr.system_runtime_broker" />

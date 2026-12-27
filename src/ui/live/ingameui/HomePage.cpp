@@ -31,6 +31,8 @@ void HomePage::BuildPage()
          [this]()
          {
             const bool enable = !m_player->m_vrDevice->IsPassthroughEnabled();
+            if (enable && !m_player->m_vrDevice->IsRealOcclusionEnabled())
+               m_player->m_vrDevice->SetRealOcclusionEnabled(m_player->m_ptable->m_settings.GetPlayerVR_RealOcclusion());
             if (m_player->m_vrDevice->SetPassthroughEnabled(enable))
             {
                m_player->m_renderer->m_vrApplyColorKey = enable; // Transparent background and mixed reality part visibility
@@ -53,6 +55,30 @@ void HomePage::BuildPage()
             }
             RequestRebuild();
          }));
+
+   if (m_player->m_vrDevice && m_player->m_vrDevice->IsPassthroughEnabled() && m_player->m_vrDevice->IsRealOcclusionSupported())
+      AddItem(std::make_unique<InGameUIItem>(m_player->m_vrDevice->IsRealOcclusionEnabled() ? "Real Objects in Front: On"s : "Real Objects in Front: Off"s,
+         "Select to let real furniture and your hands hide the table when they are in front of it.\nThe headset asks for the permission to use spatial data the first time"s,
+         [this]()
+         {
+            const bool enable = !m_player->m_vrDevice->IsRealOcclusionEnabled();
+            m_player->m_vrDevice->SetRealOcclusionEnabled(enable);
+            g_app->m_settings.SetPlayerVR_RealOcclusion(enable, false);
+            RequestRebuild();
+         }));
+
+   if (g_isMobile && m_player->m_vrDevice)
+   {
+      AddItem(std::make_unique<InGameUIItem>("Move Table"s, "Select to move, turn and resize the table by holding it with the grip buttons. Open the menu again to finish"s,
+         [this]()
+         {
+            m_player->m_liveUI->HideUI();
+            m_player->m_pininput.StartVRTableMove();
+         }));
+      if (m_player->m_vrDevice->IsFloorKnown())
+         AddItem(std::make_unique<InGameUIItem>("Place on the Floor"s, "Select to stand the table on the real floor and make it level, without moving it sideways"s,
+            [this]() { m_player->m_vrDevice->PlaceOnFloor(); }));
+   }
    #endif
 
    // Quick VR room switches, at the top of the menu: show/hide the room of the table (any table), then its room choices (tables with a VR Room option)

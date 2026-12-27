@@ -111,6 +111,7 @@ inline static void XrPosef_ToMatrix3D(Matrix3D* result, const XrPosef* pose)
 
 #ifdef XR_USE_GRAPHICS_API_VULKAN
 #include "XRVulkanBackend.h"
+#include "XREnvironmentDepth.h"
 #endif
 
 #endif
@@ -136,6 +137,8 @@ VRDevice::VRDevice(const Settings& settings)
       m_lockbarWidth = settings.GetPlayer_LockbarWidth();
       m_lockbarHeight = settings.GetPlayer_LockbarHeight();
       m_lockFeetToGround = settings.GetPlayerVR_LockFeetToGround();
+      m_tableScale = settings.GetPlayerVR_TableScale();
+      m_fitLockbar = settings.GetPlayerVR_FitLockbar();
 
       // Fill out an XrApplicationInfo structure detailing the names and OpenXR version.
       // The application/engine name and version are user-defined. These may help IHVs or runtimes.
@@ -247,6 +250,9 @@ VRDevice::VRDevice(const Settings& settings)
          m_convertTimespecTimeExtensionSupported = EnableExtensionIfSupported(XR_KHR_CONVERT_TIMESPEC_TIME_EXTENSION_NAME);
       #endif
       m_passthroughExtensionSupported = EnableExtensionIfSupported(XR_FB_PASSTHROUGH_EXTENSION_NAME);
+      #ifdef __ANDROID__
+      m_environmentDepthExtensionSupported = EnableExtensionIfSupported(XR_META_ENVIRONMENT_DEPTH_EXTENSION_NAME);
+      #endif
       m_performanceSettingsExtensionSupported = EnableExtensionIfSupported(XR_EXT_PERFORMANCE_SETTINGS_EXTENSION_NAME);
       // PICO: the bytedance/* interaction profiles suggested in XRInputHandler are only accepted with this extension
       EnableExtensionIfSupported("XR_BD_controller_interaction");
@@ -333,6 +339,7 @@ VRDevice::~VRDevice()
       // Destroy the reference XrSpace.
       OPENXR_CHECK(xrDestroySpace(m_referenceSpace), "Failed to destroy Space.")
 
+      m_environmentDepth = nullptr;
       DestroyPassthroughLayer();
       DestroyPassthrough();
 
@@ -458,7 +465,16 @@ void VRDevice::SetupHMD()
    XrSystemColorSpacePropertiesFB colorSpaceProperties { XR_TYPE_SYSTEM_COLOR_SPACE_PROPERTIES_FB };
    if (m_colorSpaceExtensionSupported)
       m_systemProperties.next = &colorSpaceProperties;
+   XrSystemEnvironmentDepthPropertiesMETA depthProperties { XR_TYPE_SYSTEM_ENVIRONMENT_DEPTH_PROPERTIES_META };
+   if (m_environmentDepthExtensionSupported)
+   {
+      depthProperties.next = m_systemProperties.next;
+      m_systemProperties.next = &depthProperties;
+   }
    OPENXR_CHECK(xrGetSystemProperties(m_xrInstance, m_systemID, &m_systemProperties), "Failed to get SystemProperties.");
+   m_systemProperties.next = nullptr;
+   m_environmentDepthSupported = depthProperties.supportsEnvironmentDepth;
+   PLOGI << "Room depth: " << (m_environmentDepthSupported ? "supported" : m_environmentDepthExtensionSupported ? "not supported by this headset" : "extension not available");
    if (m_colorSpaceExtensionSupported)
    {
       PLOGI << "Native XR device colorspace: " << colorSpaceProperties.colorSpace;
@@ -604,6 +620,48 @@ void VRDevice::SetupHMD()
    assert(m_backend != nullptr);
 }
 
+#ifdef __ANDROID__
+// Kept between tables: the answer of the user does not change while playing
+static std::atomic<bool> s_roomDepthAllowed = false;
+#endif
+
+void VRDevice::SetRealOcclusionEnabled(bool enable)
+{
+   m_realOcclusionEnabled = enable && m_environmentDepthSupported;
+   #ifdef __ANDROID__
+   // Shows a dialog of the headset, unless the user already accepted
+   if (m_realOcclusionEnabled && !s_roomDepthAllowed)
+      SDL_RequestAndroidPermission("com.oculus.permission.USE_SCENE",
+         [](void*, const char*, bool granted)
+         {
+            PLOGI << "Permission to use the depth of the room: " << (granted ? "granted" : "denied");
+            s_roomDepthAllowed = granted;
+         },
+         nullptr);
+   #endif
+}
+
+bool VRDevice::SetupPassthroughShader(Shader* const shader) const
+{
+   #if defined(__ANDROID__) && defined(XR_USE_GRAPHICS_API_VULKAN)
+   if (m_rendererType != bgfx::RendererType::Vulkan || !m_passthroughAvailable)
+      return false;
+   if (m_environmentDepth && m_environmentDepth->IsAvailable())
+   {
+      const vec4& params = m_environmentDepth->GetParams();
+      shader->SetVector(ShaderUniform::w_h_height, params.x, params.y, params.z, params.w);
+      shader->SetMatrix(ShaderUniform::matProjInv, m_environmentDepth->GetClipToRoom(), 2);
+      shader->SetTexture(ShaderUniform::tex_ao_dither, m_environmentDepth->GetSampler(), SamplerFilter::SF_NONE, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP);
+      shader->SetTechnique(ShaderTechnique::vr_passthrough_occlusion);
+   }
+   else
+      shader->SetTechnique(ShaderTechnique::vr_passthrough_mr);
+   return true;
+   #else
+   return false;
+   #endif
+}
+
 bool VRDevice::SetPassthroughEnabled(bool enable)
 {
    if (!m_passthroughAvailable)
@@ -650,6 +708,13 @@ void VRDevice::DestroyPassthrough()
 void VRDevice::UpdatePassthrough()
 {
    const uint32_t now = msec();
+   #if defined(__ANDROID__) && defined(XR_USE_GRAPHICS_API_VULKAN)
+   const bool useRoomDepth = m_passthroughEnabled && m_realOcclusionEnabled && s_roomDepthAllowed && m_passthroughLayer != XR_NULL_HANDLE;
+   if (useRoomDepth && m_environmentDepth == nullptr)
+      m_environmentDepth = std::make_unique<XREnvironmentDepth>(m_xrInstance, m_session);
+   if (m_environmentDepth)
+      m_environmentDepth->Update(useRoomDepth, now);
+   #endif
    if (m_passthroughEnabled)
    {
       if (m_passthroughLayer != XR_NULL_HANDLE)
@@ -815,6 +880,7 @@ void VRDevice::CreateSession()
    // Passthrough (Meta Quest MR feature) only exists while mixed reality is on, see UpdatePassthrough
    m_passthroughAvailable = m_passthroughExtensionSupported && g_pplayer;
    m_passthroughEnabled = m_passthroughAvailable && g_pplayer->m_ptable->m_settings.GetPlayerVR_UsePassthroughColor();
+   SetRealOcclusionEnabled(m_passthroughEnabled && g_pplayer->m_ptable->m_settings.GetPlayerVR_RealOcclusion());
 
    // Fill out an XrReferenceSpaceCreateInfo structure and create a reference XrSpace, specifying an identity pose as the origin and a stage space, defaulting to a local space.
    uint32_t referenceSpaceCount;
@@ -830,6 +896,7 @@ void VRDevice::CreateSession()
    referenceSpaceCI.poseInReferenceSpace = { { 0.0f, 0.0f, 0.0f, 1.0f }, { 0.0f, 0.0f, 0.0f } };
    OPENXR_CHECK(xrCreateReferenceSpace(m_session, &referenceSpaceCI, &m_referenceSpace), "Failed to create ReferenceSpace.");
    delete[] referenceSpaces;
+   m_floorKnown = referenceSpaceCI.referenceSpaceType == XR_REFERENCE_SPACE_TYPE_STAGE;
 
    // Get the supported swapchain formats as an array of int64_t and ordered by runtime preference.
    uint32_t formatCount = 0;
@@ -901,6 +968,10 @@ void VRDevice::ReleaseSession()
 
    // Destroy the swapchian render targets, and color/depth image views
    m_swapchainRenderTargets.clear();
+   #ifdef XR_USE_GRAPHICS_API_VULKAN
+   if (m_environmentDepth)
+      m_environmentDepth->ReleaseTextures();
+   #endif
    for (const auto& imageView : m_colorSwapchainInfo.imageViews)
       bgfx::destroy(imageView);
    for (const auto& imageView : m_depthSwapchainInfo.imageViews)
@@ -1296,7 +1367,7 @@ void VRDevice::RenderFrame(RenderDevice* rd, const std::function<void(RenderTarg
          // We could (should ?) make this a table data but this does not vary that much so this seems fine for the time being
          constexpr float lockbarToPlayfield = LockbarToPlayfield;
 
-         if (m_trackControllers)
+         if (m_trackControllers || m_grabEnabled)
          {
             const std::lock_guard lock(m_controllerPoseMutex);
             const XrSpace spaces[2] = { m_leftControllerSpace, m_rightControllerSpace };
@@ -1307,7 +1378,11 @@ void VRDevice::RenderFrame(RenderDevice* rd, const std::function<void(RenderTarg
                m_controllerPoses[hand].tracked = spaces[hand] != XR_NULL_HANDLE
                   && xrLocateSpace(spaces[hand], m_referenceSpace, renderLayerInfo.predictedDisplayTime, &location) == XR_SUCCESS && (location.locationFlags & wanted) == wanted;
                if (m_controllerPoses[hand].tracked)
+               {
                   m_controllerPoses[hand].position = { location.pose.position.x, location.pose.position.y, location.pose.position.z };
+                  if (location.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT)
+                     m_controllerPoses[hand].orientation = location.pose.orientation;
+               }
             }
             // Compare with the right side of the head
             const XrQuaternionf& q = views[0].pose.orientation;
@@ -1336,6 +1411,8 @@ void VRDevice::RenderFrame(RenderDevice* rd, const std::function<void(RenderTarg
                PlaceTableFromControllers({ left.x, left.y, left.z }, { right.x, right.y, right.z });
             }
          }
+
+         UpdateTableGrab();
 
          // Space positioning based on head pose (not continuous)
          if (m_headsetViewCentering)
@@ -1382,8 +1459,11 @@ void VRDevice::RenderFrame(RenderDevice* rd, const std::function<void(RenderTarg
             m_slope = liveSlope;
 
             // Update fixed scaling, considering lockbar size to be the width of the playfield + 2"1/4
-            const float tableWidth = VPUTOCM(table->m_right - table->m_left) + 2.25f * 2.54f;
-            m_scale = clamp(m_lockbarWidth / tableWidth, 0.1f, 2.0f);
+            // (when it does not have to fit a real lockbar, the table has the size of the real machine, including its height)
+            m_scale = ComputeScale();
+            const float lockbarHeight = GetStandingLockbarHeight(m_scale);
+            // Height of the floor of the VR room and of the feet: the offset is only the one of the table, except if the headset does not know where the floor is
+            const float floorZ = m_floorKnown ? 0.f : m_tablePos.z;
             const Matrix3D sceneScale = Matrix3D::MatrixScale(m_scale);
             const Matrix3D invSceneScale = Matrix3D::MatrixScale(1.f / m_scale);
 
@@ -1416,7 +1496,7 @@ void VRDevice::RenderFrame(RenderDevice* rd, const std::function<void(RenderTarg
             const Matrix3D playfieldPos = Matrix3D::MatrixTranslate(
                -CMTOVPU(m_tablePos.x),
                 CMTOVPU(m_tablePos.y + lockbarToPlayfield),
-                CMTOVPU(m_tablePos.z + m_lockbarHeight - scaledGlassHeight)); 
+                CMTOVPU(m_tablePos.z + lockbarHeight - scaledGlassHeight));
             const Matrix3D playfieldPosInv = Matrix3D::MatrixInverse(playfieldPos);
 
             // User defined table angles: the horizontal angle rotates the table and the room around the playfield center,
@@ -1424,9 +1504,9 @@ void VRDevice::RenderFrame(RenderDevice* rd, const std::function<void(RenderTarg
             const Matrix3D tableYaw = Matrix3D::MatrixTranslate(CMTOVPU(m_tablePos.x), -CMTOVPU(m_tablePos.y + lockbarToPlayfield) - 0.5f * m_scale * (table->m_bottom - 3.f * table->m_top), 0.f)
                * Matrix3D::MatrixRotateZ(ANGTORAD(m_tableYaw))
                * Matrix3D::MatrixTranslate(-CMTOVPU(m_tablePos.x), CMTOVPU(m_tablePos.y + lockbarToPlayfield) + 0.5f * m_scale * (table->m_bottom - 3.f * table->m_top), 0.f);
-            const Matrix3D tablePitch = Matrix3D::MatrixTranslate(0.f, -CMTOVPU(m_tablePos.y), -CMTOVPU(m_tablePos.z + m_lockbarHeight))
+            const Matrix3D tablePitch = Matrix3D::MatrixTranslate(0.f, -CMTOVPU(m_tablePos.y), -CMTOVPU(m_tablePos.z + lockbarHeight))
                * Matrix3D::MatrixRotateX(ANGTORAD(m_tablePitch))
-               * Matrix3D::MatrixTranslate(0.f, CMTOVPU(m_tablePos.y), CMTOVPU(m_tablePos.z + m_lockbarHeight));
+               * Matrix3D::MatrixTranslate(0.f, CMTOVPU(m_tablePos.y), CMTOVPU(m_tablePos.z + lockbarHeight));
             const Matrix3D roomOrientation = tableYaw * viewOrientation;
             const Matrix3D tableOrientation = tablePitch * roomOrientation;
             const Matrix3D tableOrientationInv = Matrix3D::MatrixInverse(tableOrientation);
@@ -1440,7 +1520,7 @@ void VRDevice::RenderFrame(RenderDevice* rd, const std::function<void(RenderTarg
                   -CMTOVPU(m_tablePos.x),
                    CMTOVPU(m_tablePos.y + lockbarToPlayfield),
                    // Cabinet model has its z origin at the feet level, m_groundToLockbarHeight corresponding to the playfield level, so we move it down (to real world ground) then up to match user seyup (where we placed the playfield)
-                   CMTOVPU(m_tablePos.z + m_lockbarHeight - scaledGlassHeight) - groundToPlayfieldHeight)
+                   CMTOVPU(m_tablePos.z + lockbarHeight - scaledGlassHeight) - groundToPlayfieldHeight)
                * cabinetSlope // Apply cabinet slope
                * tableOrientation; // Reapply view orientation
             m_cabWorld.m_toWorld = m_pfWorld.m_toWorld * pfToCab;
@@ -1451,14 +1531,15 @@ void VRDevice::RenderFrame(RenderDevice* rd, const std::function<void(RenderTarg
             {
                constexpr float cabHeight
                   = 0.4f * INCHESTOVPU(16.25f); // Magic value where the top of the leg should approximately stand (16.25" is the front height of a modern Stern cabinet)
-               const float feetScale = (CMTOVPU(m_tablePos.z + m_lockbarHeight) / m_scale - cabHeight) / (table->m_groundToLockbarHeight - cabHeight);
+               const float feetScale = (CMTOVPU(m_tablePos.z + lockbarHeight - floorZ) / m_scale - cabHeight) / (table->m_groundToLockbarHeight - cabHeight);
                //const float feetScale = (CMTOVPU(m_tablePos.z + m_lockbarHeight) / m_scale - table->m_glassBottomHeight) / (table->m_groundToLockbarHeight - table->m_glassBottomHeight);
                //const float feetScale = (m_tablePos.z + m_lockbarHeight - scaledGlassHeight) / VPUTOCM(groundToPlayfieldHeight);
                const Matrix3D pfToFeet = tableOrientationInv // Revert view orientation
                   * playfieldPosInv * playfieldSlopeInv // Revert playfield slope
                   * Matrix3D::MatrixTranslate(-CMTOVPU(m_tablePos.x), CMTOVPU(m_tablePos.y + lockbarToPlayfield),
-                     CMTOVPU(m_tablePos.z)) // Feets are always at z=0 in real world, that is to say ground
+                     0.f)
                   * Matrix3D::MatrixScale(1.f, 1.f, feetScale) // Scale feets in order to match feet bottom to real world floor
+                  * Matrix3D::MatrixTranslate(0.f, 0.f, CMTOVPU(floorZ))
                   * cabinetSlope // Apply cabinet slope
                   * tableOrientation; // Reapply view orientation
                m_feetWorld.m_toWorld = m_pfWorld.m_toWorld * pfToFeet;
@@ -1478,7 +1559,7 @@ void VRDevice::RenderFrame(RenderDevice* rd, const std::function<void(RenderTarg
                * Matrix3D::MatrixTranslate(
                   -CMTOVPU(m_tablePos.x), // For the ease of positioning, align the room to the table view setting, except for z which must stay on ground
                    CMTOVPU(m_tablePos.y + lockbarToPlayfield),
-                   CMTOVPU(m_tablePos.z))
+                   CMTOVPU(floorZ))
                * roomOrientation; // Reapply view orientation (without the table tilt, the room stays level)
             m_roomWorld.m_toWorld = invSceneScale * m_pfWorld.m_toWorld * pfToRoom;
          }
@@ -1511,6 +1592,14 @@ void VRDevice::RenderFrame(RenderDevice* rd, const std::function<void(RenderTarg
             m_sceneProj[eye] = sceneScale * m_roomProj[eye];
             m_uiHead.m_proj[eye] = m_nextProj[eye];
          }
+
+         #if defined(__ANDROID__) && defined(XR_USE_GRAPHICS_API_VULKAN)
+         if (m_environmentDepth)
+         {
+            const Matrix3D clipToTracking[2] = { Matrix3D::MatrixInverse(m_uiHead.m_view[0] * m_nextProj[0]), Matrix3D::MatrixInverse(m_uiHead.m_view[1] * m_nextProj[1]) };
+            m_environmentDepth->Acquire(rd, m_referenceSpace, renderLayerInfo.predictedDisplayTime, clipToTracking);
+         }
+         #endif
 
          // Head pose used to place the UI (eyes are parallel on supported headsets, so the first one gives the orientation)
          {
@@ -1684,6 +1773,7 @@ void VRDevice::PlaceTableFromControllers(const Vertex3Ds& leftPos, const Vertex3
    const float lockbarAngle = atan2f(-lockbarAxis.z, lockbarAxis.x);
    m_headsetViewCentering = false;
    m_lockbarSetByControllers = true;
+   m_fitLockbar = true;
    m_lockbarWidth = lockbarAxis.Length() * 100.f * table->m_settings.GetPlayerVR_ControllerLockbarScale();
 
    // Update fixed scaling, considering lockbar size to be the width of the playfield + 2"1/4
@@ -1722,6 +1812,7 @@ void VRDevice::RecenterTable()
       m_lockbarSetByControllers = false;
       m_lockbarWidth = g_pplayer->m_ptable->m_settings.GetPlayer_LockbarWidth();
       m_lockbarHeight = g_pplayer->m_ptable->m_settings.GetPlayer_LockbarHeight();
+      m_fitLockbar = g_pplayer->m_ptable->m_settings.GetPlayerVR_FitLockbar();
       m_worldDirty = true;
    }
 #endif
@@ -1887,9 +1978,42 @@ bool VRDevice::GetUIMatrices(const bool interactive, const float uiWidth, const 
    return true;
 }
 
+void VRDevice::UpdateTableGrab()
+{
+   VRTableGrab::Hand hands[2];
+   if (m_grabEnabled && m_xrInputHandler)
+      for (int hand = 0; hand < 2; hand++)
+      {
+         const ControllerPose& pose = m_controllerPoses[hand];
+         hands[hand].holding = pose.tracked && m_xrInputHandler->IsViewAdjustGripHeld(hand);
+         hands[hand].position = { pose.position.x, pose.position.y, pose.position.z };
+         hands[hand].orientation[0] = pose.orientation.x;
+         hands[hand].orientation[1] = pose.orientation.y;
+         hands[hand].orientation[2] = pose.orientation.z;
+         hands[hand].orientation[3] = pose.orientation.w;
+      }
+   // Changing the size means that the table does not have to fit a real lockbar anymore
+   if (hands[0].holding && hands[1].holding && m_fitLockbar)
+      SetTableScale(m_scale);
+   const PinTable* const table = g_pplayer->m_ptable;
+   const float scale = ComputeScale();
+   const VRTableGrab::Table geometry { 0.5f * VPUTOCM(table->m_bottom - 3.f * table->m_top), LockbarToPlayfield, m_fitLockbar ? m_lockbarHeight : GetStandingLockbarHeight(1.f), m_fitLockbar, m_floorKnown };
+   VRTableGrab::Placement placement { m_orientation, m_tableYaw, m_tablePos.x, m_tablePos.y, m_tablePos.z + GetStandingLockbarHeight(scale), scale };
+   if (!m_tableGrab.Update(hands, geometry, placement))
+      return;
+   m_tableYaw = placement.yaw;
+   m_tablePos.x = clamp(placement.x, -500.f, 500.f);
+   m_tablePos.y = clamp(placement.y, -500.f, 500.f);
+   if (!m_fitLockbar)
+      m_tableScale = placement.scale;
+   m_tablePos.z = clamp(placement.height - GetStandingLockbarHeight(ComputeScale()), -100.f, 100.f);
+   m_worldDirty = true;
+}
+
 VRDevice::ViewAdjustMode VRDevice::ToggleViewAdjustMode(ViewAdjustMode mode)
 {
    m_viewAdjustMode = (m_viewAdjustMode == mode) ? ViewAdjustMode::None : mode;
+   m_grabEnabled = m_viewAdjustMode != ViewAdjustMode::None;
    if (m_xrInputHandler)
    {
       constexpr float deadZone = 0.15f;
@@ -1901,15 +2025,15 @@ VRDevice::ViewAdjustMode VRDevice::ToggleViewAdjustMode(ViewAdjustMode mode)
          m_xrInputHandler->SetViewAdjustHandler(
             [this](float, float leftY, float, float rightY, float dt)
             {
+               if (m_xrInputHandler->IsViewAdjustGripHeld(0) || m_xrInputHandler->IsViewAdjustGripHeld(1))
+                  return; // Moved by hand
                // Left stick: pushing forward moves the table closer (the view offset moves the table away for positive values), up to 50 cm/s
                if (fabsf(leftY) > deadZone)
                   OffsetTable(0.f, -leftY * 50.f * dt, 0.f);
                // Right stick: pushing forward makes the table bigger, up to 50% per second
                if (fabsf(rightY) > deadZone)
                {
-                  m_lockbarWidth = clamp(m_lockbarWidth * (1.f + rightY * 0.5f * dt), 10.f, 500.f);
-                  m_lockbarSetByControllers = false; // Size is now user defined, keep it on recentering
-                  m_worldDirty = true;
+                  SetTableScale(GetTableScale() * (1.f + rightY * 0.5f * dt));
                }
             });
          break;
@@ -1918,6 +2042,8 @@ VRDevice::ViewAdjustMode VRDevice::ToggleViewAdjustMode(ViewAdjustMode mode)
          m_xrInputHandler->SetViewAdjustHandler(
             [this](float leftX, float leftY, float rightX, float rightY, float dt)
             {
+               if (m_xrInputHandler->IsViewAdjustGripHeld(0) || m_xrInputHandler->IsViewAdjustGripHeld(1))
+                  return; // Moved by hand
                // Left stick: move the table left/right and up/down, up to 30 cm/s
                if (fabsf(leftX) > deadZone || fabsf(leftY) > deadZone)
                   OffsetTable(fabsf(leftX) > deadZone ? -leftX * 30.f * dt : 0.f, 0.f, fabsf(leftY) > deadZone ? leftY * 30.f * dt : 0.f);
@@ -1940,10 +2066,7 @@ VRDevice::ViewAdjustMode VRDevice::ToggleViewAdjustMode(ViewAdjustMode mode)
    }
    // Persist the adjustments for all tables (the view offset and angles are also persisted when the player is closed)
    if (m_viewAdjustMode == ViewAdjustMode::None)
-   {
-      g_app->m_settings.SetPlayer_LockbarWidth(m_lockbarWidth, false);
       SaveVRSettings(g_app->m_settings);
-   }
    return m_viewAdjustMode;
 }
 #endif
@@ -1953,6 +2076,7 @@ void VRDevice::ResetView()
    if (m_viewAdjustMode != ViewAdjustMode::None)
    {
       m_viewAdjustMode = ViewAdjustMode::None;
+      m_grabEnabled = false;
       if (m_xrInputHandler)
          m_xrInputHandler->SetViewAdjustHandler(nullptr);
    }
@@ -1967,6 +2091,8 @@ void VRDevice::ResetView()
    m_tableYaw = Settings::GetPlayerVR_TableYaw_Default();
    m_lockbarWidth = Settings::GetPlayer_LockbarWidth_Default();
    m_lockbarHeight = Settings::GetPlayer_LockbarHeight_Default();
+   m_tableScale = Settings::GetPlayerVR_TableScale_Default();
+   m_fitLockbar = Settings::GetPlayerVR_FitLockbar_Default();
    m_worldDirty = true;
    g_app->m_settings.SetPlayer_LockbarWidth(m_lockbarWidth, false);
    g_app->m_settings.SetPlayer_LockbarHeight(m_lockbarHeight, false);
@@ -1981,4 +2107,52 @@ void VRDevice::SaveVRSettings(Settings& settings) const
    settings.SetPlayerVR_TableZ(m_tablePos.z, false);
    settings.SetPlayerVR_TablePitch(m_tablePitch, false);
    settings.SetPlayerVR_TableYaw(m_tableYaw, false);
+   #if defined(ENABLE_XR)
+   if (!m_lockbarSetByControllers)
+   #endif
+   {
+      settings.SetPlayerVR_TableScale(m_tableScale, false);
+      settings.SetPlayerVR_FitLockbar(m_fitLockbar, false);
+   }
+}
+
+float VRDevice::ComputeScale() const
+{
+   if (!m_fitLockbar)
+      return clamp(m_tableScale, 0.1f, 2.f);
+   // Lockbar is the width of the playfield + 2"1/4
+   const PinTable* const table = g_pplayer->m_ptable;
+   return clamp(m_lockbarWidth / (VPUTOCM(table->m_right - table->m_left) + 2.25f * 2.54f), 0.1f, 2.0f);
+}
+
+float VRDevice::GetStandingLockbarHeight(float scale) const
+{
+   if (m_fitLockbar)
+      return m_lockbarHeight;
+   return scale * clamp(VPUTOCM(g_pplayer->m_ptable->m_groundToLockbarHeight), 50.f, 150.f); // Do not trust tables which have a wrong value
+}
+
+void VRDevice::SetTableScale(float scale)
+{
+   if (m_fitLockbar)
+   { // Keep the current height
+      const float height = m_tablePos.z + m_lockbarHeight;
+      m_fitLockbar = false;
+      m_tablePos.z = clamp(height - GetStandingLockbarHeight(ComputeScale()), -100.f, 100.f);
+      #if defined(ENABLE_XR)
+      if (m_floorKnown && fabsf(m_tablePos.z) < 7.f)
+         m_tablePos.z = 0.f;
+      m_lockbarSetByControllers = false; // Size is now user defined, keep it on recentering
+      #endif
+   }
+   m_tableScale = clamp(scale, VRTableGrab::MinScale, VRTableGrab::MaxScale);
+   m_worldDirty = true;
+}
+
+void VRDevice::PlaceOnFloor()
+{
+   m_tablePos.z = 0.f;
+   m_tablePitch = 0.f;
+   m_worldDirty = true;
+   SaveVRSettings(g_app->m_settings);
 }

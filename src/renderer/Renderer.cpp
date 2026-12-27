@@ -3126,7 +3126,8 @@ RenderTarget* Renderer::ApplyStereo(RenderTarget* renderedRT, RenderTarget* outp
          m_renderDevice->SetRenderState(RenderState::ZFUNC, RenderState::Z_LESSEQUAL);
          m_renderDevice->m_FBShader->SetTexture(ShaderUniform::tex_depth, GetBackBufferTexture()->GetDepthSampler());
          m_renderDevice->m_FBShader->SetTexture(ShaderUniform::tex_fb_unfiltered, renderedRT->GetColorSampler());
-         m_renderDevice->m_FBShader->SetTechnique(ShaderTechnique::vr_passthrough);
+         if (!g_pplayer->m_vrDevice->SetupPassthroughShader(m_renderDevice->m_FBShader))
+            m_renderDevice->m_FBShader->SetTechnique(ShaderTechnique::vr_passthrough);
          m_renderDevice->DrawFullscreenTexturedQuad(m_renderDevice->m_FBShader);
       }
 #endif

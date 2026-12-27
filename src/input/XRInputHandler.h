@@ -28,6 +28,7 @@ private:
       uint16_t pinInputId;
       int squeezeClickId = -1; // Button also triggered by an analog grip
       bool squeezed = false;
+      int gripHand = -1; // Hand (left, right) whose grip is reported by this action
       int viewAdjustAxis = -1; // Index in m_viewAdjustAxes (left X, left Y, right X, right Y) for the sticks (used by the view adjust modes)
    };
 
@@ -93,6 +94,8 @@ public:
             : path == "/user/hand/right/input/thumbstick/y"                  ? 3
                                                                              : -1;
          tracker.squeezeClickId = path == "/user/hand/left/input/squeeze/value" ? 4 : path == "/user/hand/right/input/squeeze/value" ? 5 : -1;
+         if (path.find("/squeeze/") != std::string::npos)
+            tracker.gripHand = path.starts_with("/user/hand/left/") ? 0 : 1;
          actionId++;
 
          XrActionCreateInfo actionInfo { XR_TYPE_ACTION_CREATE_INFO };
@@ -195,6 +198,13 @@ public:
             XrActionStateBoolean state { XR_TYPE_ACTION_STATE_BOOLEAN };
             xrGetActionStateBoolean(m_session, &getInfo, &state);
 
+            if (m_viewAdjustHandler && t.gripHand >= 0)
+            {
+               if (state.isActive && state.changedSinceLastSync)
+                  m_viewAdjustGrips[t.gripHand] = state.currentState;
+               if (state.currentState)
+                  continue; // Not sent to the game
+            }
             if (state.isActive && state.changedSinceLastSync)
             {
                //PLOGI << "[BTN] " << t.path << " -> " << (state.currentState ? "ON" : "OFF");
@@ -211,6 +221,12 @@ public:
             {
                // In view adjust mode, the stick is used to adjust the view: report it as centered to the game (no nudge, plunger or UI navigation)
                m_viewAdjustAxes[t.viewAdjustAxis] = state.isActive ? value : 0.f;
+               value = 0.f;
+            }
+            if (m_viewAdjustHandler && t.gripHand >= 0 && state.isActive)
+            {
+               // Holds the table, instead of being sent to the game
+               m_viewAdjustGrips[t.gripHand] = value > (m_viewAdjustGrips[t.gripHand] ? 0.4f : 0.6f);
                value = 0.f;
             }
             if (state.isActive && (state.changedSinceLastSync || (m_viewAdjustModeChanged && t.viewAdjustAxis >= 0)))
@@ -244,8 +260,12 @@ public:
    {
       m_viewAdjustHandler = handler;
       m_viewAdjustAxes = {};
+      m_viewAdjustGrips[0] = m_viewAdjustGrips[1] = false;
       m_viewAdjustModeChanged = true; // Resend the stick positions to the game (centered when entering, actual position when leaving)
    }
+
+   // Grips do not reach the game while a handler is set, as they are used to hold the table. Can be called from any thread
+   bool IsViewAdjustGripHeld(const int hand) const { return m_viewAdjustGrips[hand]; }
 
    void PlayRumble(const float lowFrequencySpeed, const float highFrequencySpeed, const int ms_duration, const bool kickLow, const bool kickHigh) override
    {
@@ -326,6 +346,7 @@ private:
 
    std::function<void(float, float, float, float, float)> m_viewAdjustHandler;
    std::array<float, 4> m_viewAdjustAxes {};
+   std::atomic<bool> m_viewAdjustGrips[2] = { false, false };
    bool m_viewAdjustModeChanged = false;
    uint64_t m_lastUpdateUs = 0;
 

@@ -258,6 +258,9 @@ PropFloatDyn(PlayerVR, Orientation, "View orientation"s, "VR view orientation"s,
 PropFloatDyn(PlayerVR, TableX, "View Offset X"s, "VR view X offset"s, -500.f, 500.f, 0.f);
 PropFloatDyn(PlayerVR, TableY, "View Offset Y"s, "VR view Y offset"s, -500.f, 500.f, 0.f);
 PropFloatDyn(PlayerVR, TableZ, "View Offset Z"s, "VR view Z offset"s, -100.f, 100.f, 0.f);
+PropFloat(PlayerVR, TableScale, "Table Size"s, "Size of the table, 100% being the size of the real machine"s, 0.2f, 2.f, 1.f);
+PropBool(PlayerVR, FitLockbar, "Fit to Lockbar"s, "Give the table the width and height of a real lockbar (below), instead of the size of the real machine"s, !g_isMobile);
+PropBool(PlayerVR, RealOcclusion, "Real Objects in Front"s, "In mixed reality, hide the parts of the table which are behind real objects"s, false);
 PropFloatDyn(PlayerVR, TablePitch, "Table Vertical Angle"s, "VR table tilt around the lockbar"s, -45.f, 45.f, 0.f);
 PropFloatDyn(PlayerVR, TableYaw, "Table Horizontal Angle"s, "VR table rotation around its center"s, -180.f, 180.f, 0.f);
 PropBool(

@@ -69,6 +69,7 @@ public:
    unsigned int GetVRViewDownActionId() const { return m_vrViewDownActionId; }
    unsigned int GetVRViewAwayActionId() const { return m_vrViewAwayActionId; }
    unsigned int GetVRViewAdjustActionId() const { return m_vrViewAdjustActionId; }
+   void StartVRTableMove(); // Table is moved with the grips and sticks, until the menu is opened
    unsigned int GetVRChangeViewActionId() const { return m_vrChangeViewActionId; }
    unsigned int GetVRRoomActionId() const { return m_vrRoomActionId; }
    bool IsUINavigationActionId(unsigned int id) const;

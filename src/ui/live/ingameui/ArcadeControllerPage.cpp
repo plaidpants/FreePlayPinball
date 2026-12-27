@@ -29,6 +29,7 @@ ArcadeControllerPage::ArcadeControllerPage(Step step)
    m_prevOffset = vr->GetSceneOffset();
    m_prevWidth = vr->GetLockbarWidth();
    m_prevHeight = vr->GetLockbarHeight();
+   m_prevFit = vr->IsFitLockbar();
    m_prevPitch = vr->GetTablePitch();
    m_prevYaw = vr->GetTableYaw();
    m_player->m_pininput.SetRawInputOnly(true);
@@ -58,6 +59,7 @@ void ArcadeControllerPage::Leave()
       vr->SetSceneOffset(m_prevOffset);
       vr->SetLockbarWidth(m_prevWidth);
       vr->SetLockbarHeight(m_prevHeight);
+      vr->SetFitLockbar(m_prevFit);
       vr->SetTablePitch(m_prevPitch);
       vr->SetTableYaw(m_prevYaw);
    }

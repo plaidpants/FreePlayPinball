@@ -70,6 +70,11 @@ void VRSettingsPage::BuildPage()
    AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Header, "Cabinet Layout"s));
 
    AddItem(std::make_unique<InGameUIItem>( //
+      Settings::m_propPlayerVR_TableScale, 100.f, "%4.0f %%"s, //
+      [this]() { return m_player->m_vrDevice->GetTableScale(); }, //
+      [this](float, float v) { m_player->m_vrDevice->SetTableScale(v); }));
+
+   AddItem(std::make_unique<InGameUIItem>( //
       Settings::m_propPlayer_LockbarWidth, 1.f, "%4.1f cm"s, //
       [this]() { return m_player->m_vrDevice->GetLockbarWidth(); }, //
       [this](float, float v) { m_player->m_vrDevice->SetLockbarWidth(v); }));
@@ -80,6 +85,12 @@ void VRSettingsPage::BuildPage()
       [this]() { return m_player->m_vrDevice->GetLockbarHeight(); }, //
       [this](float, float v) { m_player->m_vrDevice->SetLockbarHeight(v); }));
 #endif
+
+   // After the sizes, which change it
+   AddItem(std::make_unique<InGameUIItem>( //
+      Settings::m_propPlayerVR_FitLockbar, //
+      [this]() { return m_player->m_vrDevice->IsFitLockbar(); }, //
+      [this](bool v) { m_player->m_vrDevice->SetFitLockbar(v); }));
 
    AddItem(std::make_unique<InGameUIItem>( //
       Settings::m_propPlayer_ScreenPlayerX, 1.f, "%4.1f cm"s, //

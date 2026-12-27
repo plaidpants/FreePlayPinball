@@ -158,7 +158,7 @@ fi
 # build bgfx
 #
 
-BGFX_EXPECTED_SHA="${BGFX_CMAKE_VERSION}-${BGFX_PATCH_SHA}_002-api${ANDROID_API}"
+BGFX_EXPECTED_SHA="${BGFX_CMAKE_VERSION}-${BGFX_PATCH_SHA}_003-api${ANDROID_API}"
 BGFX_FOUND_SHA="$([ -f bgfx/cache.txt ] && cat bgfx/cache.txt || echo "")"
 
 if [ "${BGFX_EXPECTED_SHA}" != "${BGFX_FOUND_SHA}" ]; then
@@ -175,6 +175,25 @@ if [ "${BGFX_EXPECTED_SHA}" != "${BGFX_FOUND_SHA}" ]; then
    cd bgfx.cmake
    rm -rf bgfx
    mv ../bgfx-${BGFX_PATCH_SHA} bgfx
+   # Depth images given by the headset (sampled only) must always stay in the 'shader read only' layout, while BGFX moves the external textures to the
+   # 'general' one at the end of each frame, and starts by discarding their content
+   patch -p1 -d bgfx <<'PATCH'
+--- a/src/renderer_vk.cpp
++++ b/src/renderer_vk.cpp
+@@ -6910,3 +6910,11 @@
+ 			m_flags |= BGFX_SAMPLER_INTERNAL_SHARED;
+ 
+-			s_renderVK->m_cmd.addExternal({ uint16_t(this - s_renderVK->m_textures) });
++			if (0 != (m_aspectFlags & VK_IMAGE_ASPECT_DEPTH_BIT)
++			&&  0 == (m_flags & BGFX_TEXTURE_RT_MASK) )
++			{
++				m_currentImageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
++			}
++			else
++			{
++				s_renderVK->m_cmd.addExternal({ uint16_t(this - s_renderVK->m_textures) });
++			}
+PATCH
    cmake -S. \
       -DCMAKE_SYSTEM_NAME=Android \
       -DCMAKE_SYSTEM_VERSION=${ANDROID_API} \

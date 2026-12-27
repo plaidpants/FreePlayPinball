@@ -139,6 +139,8 @@ Shader::TechniqueDef Shader::shaderTechniqueNames[static_cast<unsigned int>(Shad
    // BGFX OpenXR shaders
    SHADER_TECHNIQUE(vr_mask, ShaderUniform::matWorldViewProj, ShaderUniform::staticColor_Alpha),
    SHADER_TECHNIQUE(vr_passthrough, ShaderUniform::layer, ShaderUniform::tex_fb_unfiltered, ShaderUniform::tex_depth),
+   SHADER_TECHNIQUE(vr_passthrough_mr, ShaderUniform::layer, ShaderUniform::tex_fb_unfiltered, ShaderUniform::tex_depth),
+   SHADER_TECHNIQUE(vr_passthrough_occlusion, ShaderUniform::layer, ShaderUniform::matProjInv, ShaderUniform::w_h_height, ShaderUniform::tex_fb_unfiltered, ShaderUniform::tex_depth, ShaderUniform::tex_ao_dither),
 
    SHADER_TECHNIQUE(bg_decal_without_texture, ShaderUniform::layer, ShaderUniform::matRotViewProj, ShaderUniform::cameraPosWorld, ShaderUniform::matWorld, ShaderUniform::matWorldView, ShaderUniform::matWorldViewInverseTranspose,
       ShaderUniform::cBase_Alpha, ShaderUniform::clip_plane),
@@ -1598,6 +1600,16 @@ void Shader::LoadGroupedPrograms(const bgfx::EmbeddedShader* embeddedShaders)
          }
          m_uniforms[static_cast<unsigned int>(technique)] = m_uniforms[static_cast<unsigned int>(reference)]; // Already sorted with samplers first
       };
+      // Uniforms are the ones which are declared, with samplers first
+      const auto loadDeclared = [&](const ShaderTechnique technique, const uint8_t* fsData, const uint32_t fsSize)
+      {
+         vector<ShaderUniform>& uniforms = m_uniforms[static_cast<unsigned int>(technique)];
+         uniforms = shaderTechniqueNames[static_cast<unsigned int>(technique)].uniforms;
+         std::stable_partition(uniforms.begin(), uniforms.end(), [](const ShaderUniform uniform) { return ShaderUniformDef::coreUniforms[static_cast<unsigned int>(uniform)].type == ShaderUniformType::Sampler; });
+         load(technique, technique, fsData, fsSize);
+      };
+      loadDeclared(ShaderTechnique::vr_passthrough_mr, fs_pp_passthrough_mr_st_spv, sizeof(fs_pp_passthrough_mr_st_spv));
+      loadDeclared(ShaderTechnique::vr_passthrough_occlusion, fs_pp_passthrough_mr_occlusion_st_spv, sizeof(fs_pp_passthrough_mr_occlusion_st_spv));
       load(ShaderTechnique::fb_rhtonemap_fxaa, ShaderTechnique::fb_rhtonemap, fs_pp_tonemap_reinhard_fxaa_st_spv, sizeof(fs_pp_tonemap_reinhard_fxaa_st_spv));
       load(ShaderTechnique::fb_fmtonemap_fxaa, ShaderTechnique::fb_fmtonemap, fs_pp_tonemap_filmic_fxaa_st_spv, sizeof(fs_pp_tonemap_filmic_fxaa_st_spv));
       load(ShaderTechnique::fb_nttonemap_fxaa, ShaderTechnique::fb_nttonemap, fs_pp_tonemap_neutral_fxaa_st_spv, sizeof(fs_pp_tonemap_neutral_fxaa_st_spv));

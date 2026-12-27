@@ -74,6 +74,7 @@ private:
    bool m_wasRealRoom;
    bool m_placed = false;
    float m_prevOrientation, m_prevWidth, m_prevHeight, m_prevPitch, m_prevYaw;
+   bool m_prevFit;
    Vertex3Ds m_prevOffset;
 };
 

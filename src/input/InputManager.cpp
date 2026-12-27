@@ -148,6 +148,17 @@ InputManager::~InputManager()
    #endif
 }
 
+#ifdef ENABLE_XR
+void InputManager::StartVRTableMove()
+{
+   if (!m_player->IsVR() || m_player->m_vrDevice->IsViewAdjustMode())
+      return;
+   m_player->m_vrDevice->ToggleViewAdjustMode(VRDevice::ViewAdjustMode::PositionAngle);
+   m_vrViewAdjustNotificationId = m_player->m_liveUI->PushNotification(
+      "Hold the table with a grip to move and turn it, with both to change its size too.\nIt snaps to the floor and to its real size. Open the menu to finish"s, 600000, m_vrViewAdjustNotificationId);
+}
+#endif
+
 void InputManager::AddInputHandler(std::unique_ptr<InputHandler> handler)
 {
    m_inputHandlers.push_back(std::move(handler));
@@ -1076,8 +1087,8 @@ void InputManager::CreateInputActions()
             return;
          const bool enabled = m_player->m_vrDevice->ToggleViewAdjustMode(VRDevice::ViewAdjustMode::SizeDistance) != VRDevice::ViewAdjustMode::None;
          m_vrViewAdjustNotificationId = m_player->m_liveUI->PushNotification(enabled
-               ? "Adjust mode: left stick = distance, right stick = size. Press again to finish"s
-               : "Table size and distance saved"s, enabled ? 600000 : 2000, m_vrViewAdjustNotificationId);
+               ? "Hold the table with a grip to move and turn it, with both to change its size too.\nLeft stick = distance, right stick = size. Press again to finish"s
+               : "Table size and position saved"s, enabled ? 600000 : 2000, m_vrViewAdjustNotificationId);
       }))->GetActionId();
    m_vrRoomActionId = AddAction(std::make_unique<InputAction>(this, "VRRoom"s, "Change VR room"s, ""s,
       [this](InputAction& action, bool wasPressed, bool isPressed)
@@ -1116,7 +1127,7 @@ void InputManager::CreateInputActions()
             return;
          const bool enabled = m_player->m_vrDevice->ToggleViewAdjustMode(VRDevice::ViewAdjustMode::PositionAngle) != VRDevice::ViewAdjustMode::None;
          m_vrViewAdjustNotificationId = m_player->m_liveUI->PushNotification(enabled
-               ? "View mode: left stick = move left/right & up/down, right stick = horizontal & vertical angle. Press again to finish"s
+               ? "Hold the table with a grip to move and turn it, with both to change its size too.\nLeft stick = move left/right & up/down, right stick = horizontal & vertical angle. Press again to finish"s
                : "Table position and angle saved"s, enabled ? 600000 : 2000, m_vrViewAdjustNotificationId);
       }))->GetActionId();
    #endif
