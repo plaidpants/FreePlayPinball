@@ -32,7 +32,7 @@ void LightingSettingsPage::BuildPage()
 
    AddItem(std::make_unique<InGameUIItem>(
       VPX::Properties::EnumPropertyDef(""s, ""s, "Scene Lighting"s,
-         "Light which surrounds the table: the one chosen by its author, your own level, or darker at night and brighter during the day.\nIt does not change parts whose light is painted in their images"s, false, 0, 0,
+         "Light which surrounds the table: the one chosen by its author, your own level, or the one of the author during the day, darker when the sun is low and at night.\nIt does not change parts whose light is painted in their images"s, false, 0, 0,
          vector { "Table's default"s, "Custom fixed value"s, "Time of day"s }),
       [renderer]() { return static_cast<int>(renderer->m_sceneLighting.GetMode()); }, // Live
       [](const Settings& settings) { return !settings.GetPlayer_OverrideTableEmissionScale() ? 0 : settings.GetPlayer_DynamicDayNight() ? 2 : 1; }, // Stored

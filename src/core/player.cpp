@@ -597,6 +597,7 @@ Player::Player(PinTable *const table, const PlayMode playMode)
          // Not done when art flashers were already moved to the backglass position above.
          const bool hasReels = m_ptable->GetEMReelsEnabled()
             && std::ranges::any_of(m_ptable->GetParts(), [](const IEditable *part) { return part->GetItemType() == ItemTypeEnum::eItemDispReel; });
+         m_vrTableHasBackglass = !backglassFlashers.empty();
          m_vrDesktopBackdropBackglass = backglassFlashers.empty() && (hasReels || m_ptable->GetImage(m_ptable->m_BG_image[BG_DESKTOP]) != nullptr);
          if (m_vrDesktopBackdropBackglass)
          {
@@ -758,7 +759,7 @@ Player::Player(PinTable *const table, const PlayMode playMode)
          m_vrDesktopBackdropBackglassEnabled = m_ptable->m_settings.GetPlayerVR_DesktopBackdropBackglass();
          m_vrHideRoom = m_ptable->m_settings.GetPlayerVR_HideRoom();
          m_implicitVRBackglassUserEnabled = m_ptable->m_settings.GetPlayerVR_AddBackglass();
-         m_implicitVRBackglass->m_d.m_isVisible = m_vrDesktopBackdropBackglass ? m_vrDesktopBackdropBackglassEnabled : m_implicitVRBackglassUserEnabled;
+         m_implicitVRBackglass->m_d.m_isVisible = IsImplicitVRBackglassWanted();
          m_ptable->AddPart(m_implicitVRBackglass);
          m_implicitVRBackglass->Release();
       }
@@ -2647,7 +2648,7 @@ void Player::PrepareFrame()
    // The standard VR backglass would be an opaque black panel when nothing renders in it (no B2S backglass, table not using the desktop backdrop one),
    // hiding the backglass of the tables which have their own: only show it when something will be rendered
    if (m_implicitVRBackglass)
-      m_implicitVRBackglass->m_d.m_isVisible = m_vrDesktopBackdropBackglass ? m_vrDesktopBackdropBackglassEnabled : m_implicitVRBackglassUserEnabled;
+      m_implicitVRBackglass->m_d.m_isVisible = IsImplicitVRBackglassWanted();
 
    // The backglass rebuilt from the desktop backdrop sits directly on the cabinet when there is no display under it (EM machines), above the display otherwise
    if (m_vrDesktopBackdropBackglass && m_implicitVRBackglass)

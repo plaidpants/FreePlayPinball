@@ -150,21 +150,29 @@ void VRSettingsPage::BuildPage()
       [this]() { return m_player->m_vrDevice->IsLockFeetToGround(); }, //
       [this](bool v) { m_player->m_vrDevice->SetLockFeetToGround(v); }));
 
-   AddItem(std::make_unique<InGameUIItem>( //
-      Settings::m_propPlayerVR_AddBackglass, //
-      [this]() { return m_player->m_implicitVRBackglassUserEnabled; }, //
-      [this](bool v) { m_player->m_implicitVRBackglassUserEnabled = v; }));
+   // Stored as 2 settings: the first one adds a backglass to any table, the second one only to the tables without one
+   AddItem(std::make_unique<InGameUIItem>(
+      VPX::Properties::EnumPropertyDef(""s, ""s, "Backglass"s,
+         "Automatic: tables without a backglass in VR get one, from their backglass file (directb2s) or else rebuilt from their desktop picture.\nAlways: also show the backglass file on tables which have their own, in front of it"s,
+         false, 0, 1, vector { "None"s, "Automatic"s, "Always"s }),
+      [this]() { return static_cast<int>(m_player->GetVRBackglassMode()); }, // Live
+      [](const Settings& settings) { return settings.GetPlayerVR_AddBackglass() ? 2 : settings.GetPlayerVR_DesktopBackdropBackglass() ? 1 : 0; }, // Stored
+      [this](int, int v) { m_player->SetVRBackglassMode(static_cast<Player::VRBackglassMode>(v)); }, //
+      [](Settings& settings)
+      {
+         settings.ResetPlayerVR_AddBackglass();
+         settings.ResetPlayerVR_DesktopBackdropBackglass();
+      },
+      [](int v, Settings& settings, bool isTableOverride)
+      {
+         settings.SetPlayerVR_AddBackglass(v == 2, isTableOverride);
+         settings.SetPlayerVR_DesktopBackdropBackglass(v != 0, isTableOverride);
+      }));
 
    AddItem(std::make_unique<InGameUIItem>( //
       Settings::m_propPlayerVR_BlockStartDuringPlay, //
       [this]() { return m_player->m_pininput.m_vrBlockStartDuringPlay; }, //
       [this](bool v) { m_player->m_pininput.m_vrBlockStartDuringPlay = v; }));
-
-   if (m_player->m_vrDesktopBackdropBackglass)
-      AddItem(std::make_unique<InGameUIItem>( //
-         Settings::m_propPlayerVR_DesktopBackdropBackglass, //
-         [this]() { return m_player->m_vrDesktopBackdropBackglassEnabled; }, //
-         [this](bool v) { m_player->m_vrDesktopBackdropBackglassEnabled = v; }));
 
 #ifdef ENABLE_XR
    AddItem(std::make_unique<InGameUIItem>( //

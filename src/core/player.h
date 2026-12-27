@@ -337,6 +337,15 @@ public:
    bool m_vrHideRoom = false; // User setting (PlayerVR.HideRoom): show only the machine, without the VR room of the table
    bool m_implicitVRBackglassUserEnabled = false; // User setting (PlayerVR.AddBackglass): show the standard VR backglass, if something renders in it
    bool m_vrDesktopBackdropBackglass = false; // The table can show its desktop backdrop (image & EM reels) on the implicit VR backglass (table not designed for VR)
+   bool m_vrTableHasBackglass = true; // Table designed for VR, or whose own art was moved to the backglass position
+   enum class VRBackglassMode { None, Automatic, Always };
+   VRBackglassMode GetVRBackglassMode() const { return m_implicitVRBackglassUserEnabled ? VRBackglassMode::Always : m_vrDesktopBackdropBackglassEnabled ? VRBackglassMode::Automatic : VRBackglassMode::None; }
+   void SetVRBackglassMode(const VRBackglassMode mode)
+   {
+      m_implicitVRBackglassUserEnabled = mode == VRBackglassMode::Always;
+      m_vrDesktopBackdropBackglassEnabled = mode != VRBackglassMode::None;
+   }
+   bool IsImplicitVRBackglassWanted() const { return GetVRBackglassMode() == VRBackglassMode::Always || (GetVRBackglassMode() == VRBackglassMode::Automatic && !m_vrTableHasBackglass); }
    bool m_vrDesktopBackdropBackglassEnabled = true; // User setting (PlayerVR.DesktopBackdropBackglass), live
    struct VRBackbox // Parts of the standard backbox, see UpdateVRBackbox
    {

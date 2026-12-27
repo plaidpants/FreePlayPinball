@@ -438,12 +438,7 @@ Renderer::SceneLighting::SceneLighting(PinTable* const table)
 
 float Renderer::SceneLighting::GetRoomScale() const
 {
-   switch (m_mode)
-   {
-   case Mode::DayNight: return m_emissionScale;
-   case Mode::User: return m_table->m_globalEmissionScale > 0.f ? min(1.f, m_emissionScale / m_table->m_globalEmissionScale) : 1.f;
-   default: return 1.f;
-   }
+   return m_mode != Mode::Table && m_table->m_globalEmissionScale > 0.f ? min(1.f, m_emissionScale / m_table->m_globalEmissionScale) : 1.f;
 }
 
 bool Renderer::SceneLighting::Refresh()
@@ -496,7 +491,9 @@ void Renderer::SceneLighting::Update()
       const float factor = (float)(sin(M_PI * saturate((cur - srise) / (sset - srise))) //!! leave space before sunrise and after sunset?
          * sqrt(max(0., tr / max_tr))); //!! magic, "emulates" that shorter days are usually also "darker",cloudier,whatever in most regions
 
-      m_emissionScale = clamp(factor, 0.15f, 1.f); //!! configurable clamp?
+      // Relatively to the level chosen by the author, which is very different from one table to another: an absolute level washes out the ones designed
+      // for a dark room. The night keeps enough light to play
+      m_emissionScale = m_table->m_globalEmissionScale * clamp(factor, 0.3f, 1.f);
       break;
    }
    
