@@ -494,7 +494,7 @@ void Renderer::SceneLighting::Update()
       cur = srise + fmod(cur - srise + 48., 24.); // Time since the last sunrise, which may be given for another day where the local time is far from the solar one
 
       const float factor = (float)(sin(M_PI * saturate((cur - srise) / (sset - srise))) //!! leave space before sunrise and after sunset?
-         * sqrt(tr / max_tr)); //!! magic, "emulates" that shorter days are usually also "darker",cloudier,whatever in most regions
+         * sqrt(max(0., tr / max_tr))); //!! magic, "emulates" that shorter days are usually also "darker",cloudier,whatever in most regions
 
       m_emissionScale = clamp(factor, 0.15f, 1.f); //!! configurable clamp?
       break;
