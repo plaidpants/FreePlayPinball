@@ -348,7 +348,13 @@ private:
    std::atomic<bool> m_grabEnabled = false; // In the view adjust modes, the table is moved by holding it with the grips
    VRTableGrab m_tableGrab; // Render thread
    void UpdateTableGrab(); // Render thread
-   bool m_floorKnown = false; // Height 0 of the tracking space is the real floor
+   bool m_floorKnown = false; // Height 0 of the tracking space is the floor, as estimated by the headset
+   float m_floorHeight = 0.f; // Measured height of the real floor in the tracking space, in cm
+   float GetFloorHeight() const { return m_fitLockbar ? 0.f : m_floorHeight; } // When fitting a real lockbar, its height is the reference
+   bool m_raycastExtensionSupported = false;
+   std::unique_ptr<class XRFloorProbe> m_floorProbe; // Render thread
+   std::atomic<bool> m_floorProbeRequested = true;
+   void UpdateFloorHeight(XrTime time, const vector<XrView>& views); // Render thread
    XrSpace m_leftControllerSpace = XR_NULL_HANDLE;
    XrSpace m_rightControllerSpace = XR_NULL_HANDLE;
 

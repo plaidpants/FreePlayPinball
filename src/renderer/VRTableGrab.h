@@ -35,7 +35,8 @@ public:
       float lockbarOffset = 0.f; // Distance from the lockbar border to the playfield (cm)
       float lockbarHeight = 0.f; // Height of the lockbar when the table stands on the floor, at real size (cm)
       bool fixedHeight = false; // Lockbar height does not depend on the scale
-      bool hasFloor = false; // The origin of the tracking space is on the floor
+      bool hasFloor = false; // Height of the floor is known
+      float floor = 0.f; // Height of the floor (cm)
    };
    static constexpr float MinScale = 0.2f, MaxScale = 2.f;
 
@@ -96,8 +97,9 @@ public:
       placement.y = local.y - table.lockbarOffset - table.pivot * scale;
       placement.scale = scale;
       placement.height = to.z + ratio * (m_start.height - from.z);
-      const float standing = table.fixedHeight ? table.lockbarHeight : table.lockbarHeight * scale;
-      if (table.hasFloor && std::fabs(placement.height - standing) < 7.f)
+      // Snap to the floor, and never go through it
+      const float standing = table.floor + (table.fixedHeight ? table.lockbarHeight : table.lockbarHeight * scale);
+      if (table.hasFloor && placement.height < standing + 7.f)
          placement.height = standing;
       return true;
    }

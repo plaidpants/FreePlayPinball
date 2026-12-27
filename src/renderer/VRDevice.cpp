@@ -112,6 +112,7 @@ inline static void XrPosef_ToMatrix3D(Matrix3D* result, const XrPosef* pose)
 #ifdef XR_USE_GRAPHICS_API_VULKAN
 #include "XRVulkanBackend.h"
 #include "XREnvironmentDepth.h"
+#include "XRFloorProbe.h"
 #endif
 
 #endif
@@ -252,6 +253,7 @@ VRDevice::VRDevice(const Settings& settings)
       m_passthroughExtensionSupported = EnableExtensionIfSupported(XR_FB_PASSTHROUGH_EXTENSION_NAME);
       #ifdef __ANDROID__
       m_environmentDepthExtensionSupported = EnableExtensionIfSupported(XR_META_ENVIRONMENT_DEPTH_EXTENSION_NAME);
+      m_raycastExtensionSupported = EnableExtensionIfSupported(XR_EXT_FUTURE_EXTENSION_NAME) && EnableExtensionIfSupported(XR_META_ENVIRONMENT_RAYCAST_EXTENSION_NAME);
       #endif
       m_performanceSettingsExtensionSupported = EnableExtensionIfSupported(XR_EXT_PERFORMANCE_SETTINGS_EXTENSION_NAME);
       // PICO: the bytedance/* interaction profiles suggested in XRInputHandler are only accepted with this extension
@@ -339,6 +341,7 @@ VRDevice::~VRDevice()
       // Destroy the reference XrSpace.
       OPENXR_CHECK(xrDestroySpace(m_referenceSpace), "Failed to destroy Space.")
 
+      m_floorProbe = nullptr;
       m_environmentDepth = nullptr;
       DestroyPassthroughLayer();
       DestroyPassthrough();
@@ -471,8 +474,16 @@ void VRDevice::SetupHMD()
       depthProperties.next = m_systemProperties.next;
       m_systemProperties.next = &depthProperties;
    }
+   XrSystemEnvironmentRaycastPropertiesMETA raycastProperties { XR_TYPE_SYSTEM_ENVIRONMENT_RAYCAST_PROPERTIES_META };
+   if (m_raycastExtensionSupported)
+   {
+      raycastProperties.next = m_systemProperties.next;
+      m_systemProperties.next = &raycastProperties;
+   }
    OPENXR_CHECK(xrGetSystemProperties(m_xrInstance, m_systemID, &m_systemProperties), "Failed to get SystemProperties.");
    m_systemProperties.next = nullptr;
+   m_raycastExtensionSupported = raycastProperties.supportsEnvironmentRaycast;
+   PLOGI << "Floor measure: " << (m_raycastExtensionSupported ? "supported" : "not supported");
    m_environmentDepthSupported = depthProperties.supportsEnvironmentDepth;
    PLOGI << "Room depth: " << (m_environmentDepthSupported ? "supported" : m_environmentDepthExtensionSupported ? "not supported by this headset" : "extension not available");
    if (m_colorSpaceExtensionSupported)
@@ -714,6 +725,13 @@ void VRDevice::UpdatePassthrough()
       m_environmentDepth = std::make_unique<XREnvironmentDepth>(m_xrInstance, m_session);
    if (m_environmentDepth)
       m_environmentDepth->Update(useRoomDepth, now);
+   if (!useRoomDepth)
+      m_floorProbe = nullptr;
+   else if (m_floorProbe == nullptr && m_floorKnown && m_raycastExtensionSupported)
+   {
+      m_floorProbe = std::make_unique<XRFloorProbe>(m_xrInstance, m_session);
+      m_floorProbeRequested = true;
+   }
    #endif
    if (m_passthroughEnabled)
    {
@@ -1045,6 +1063,13 @@ void VRDevice::PollEvents()
          {
             PLOGI << "XrEventDataReferenceSpaceChangePending for unknown Session";
             break;
+         }
+         // The headset may have adjusted its floor
+         m_floorProbeRequested = true;
+         if (m_floorProbe == nullptr && m_floorHeight != 0.f)
+         {
+            m_floorHeight = 0.f;
+            m_worldDirty = true;
          }
          break;
       }
@@ -1412,6 +1437,7 @@ void VRDevice::RenderFrame(RenderDevice* rd, const std::function<void(RenderTarg
             }
          }
 
+         UpdateFloorHeight(renderLayerInfo.predictedDisplayTime, views);
          UpdateTableGrab();
 
          // Space positioning based on head pose (not continuous)
@@ -1471,7 +1497,7 @@ void VRDevice::RenderFrame(RenderDevice* rd, const std::function<void(RenderTarg
             const Matrix3D coords = Matrix3D::MatrixScale(1.f, -1.f, 1.f);
             const Matrix3D rotz = Matrix3D::MatrixRotateZ(ANGTORAD(m_orientation));
             const Matrix3D rotx2 = Matrix3D::MatrixRotateX(ANGTORAD(-90.f));
-            const Matrix3D viewOrientation = rotz * rotx2;
+            const Matrix3D viewOrientation = Matrix3D::MatrixTranslate(0.f, 0.f, CMTOVPU(GetFloorHeight())) * rotz * rotx2; // Everything stands on the real floor
 
             // The users define in their settings the real world height where they want the top of the lockbar to be.
             // The real world playfield height is then computed by removing the glass distance at the playfield bottom (typically 2 to 3").
@@ -1978,6 +2004,28 @@ bool VRDevice::GetUIMatrices(const bool interactive, const float uiWidth, const 
    return true;
 }
 
+void VRDevice::UpdateFloorHeight(XrTime time, const vector<XrView>& views)
+{
+   #if defined(__ANDROID__) && defined(XR_USE_GRAPHICS_API_VULKAN)
+   if (m_floorProbe == nullptr)
+      return;
+   if (m_floorProbeRequested.exchange(false))
+      m_floorProbe->Request();
+   const XrVector3f& p = views[0].pose.position;
+   const XrQuaternionf& q = views[0].pose.orientation;
+   const Vertex3Ds forward { -2.f * (q.x * q.z + q.w * q.y), -2.f * (q.y * q.z - q.w * q.x), 2.f * (q.x * q.x + q.y * q.y) - 1.f };
+   const PinTable* const table = g_pplayer->m_ptable;
+   const float angle = ANGTORAD(m_orientation), x = -m_tablePos.x, y = m_tablePos.y + LockbarToPlayfield + 0.5f * m_scale * VPUTOCM(table->m_bottom - 3.f * table->m_top); // See VRTableGrab
+   const Vertex3Ds center { 0.01f * (x * cosf(angle) - y * sinf(angle)), 0.f, -0.01f * (x * sinf(angle) + y * cosf(angle)) };
+   float height;
+   if (m_floorProbe->Update(m_referenceSpace, time, { p.x, p.y, p.z }, forward, center, height))
+   {
+      m_floorHeight = 100.f * height;
+      m_worldDirty = true;
+   }
+   #endif
+}
+
 void VRDevice::UpdateTableGrab()
 {
    VRTableGrab::Hand hands[2];
@@ -1997,8 +2045,8 @@ void VRDevice::UpdateTableGrab()
       SetTableScale(m_scale);
    const PinTable* const table = g_pplayer->m_ptable;
    const float scale = ComputeScale();
-   const VRTableGrab::Table geometry { 0.5f * VPUTOCM(table->m_bottom - 3.f * table->m_top), LockbarToPlayfield, m_fitLockbar ? m_lockbarHeight : GetStandingLockbarHeight(1.f), m_fitLockbar, m_floorKnown };
-   VRTableGrab::Placement placement { m_orientation, m_tableYaw, m_tablePos.x, m_tablePos.y, m_tablePos.z + GetStandingLockbarHeight(scale), scale };
+   const VRTableGrab::Table geometry { 0.5f * VPUTOCM(table->m_bottom - 3.f * table->m_top), LockbarToPlayfield, m_fitLockbar ? m_lockbarHeight : GetStandingLockbarHeight(1.f), m_fitLockbar, m_floorKnown, GetFloorHeight() };
+   VRTableGrab::Placement placement { m_orientation, m_tableYaw, m_tablePos.x, m_tablePos.y, m_tablePos.z + GetFloorHeight() + GetStandingLockbarHeight(scale), scale };
    if (!m_tableGrab.Update(hands, geometry, placement))
       return;
    m_tableYaw = placement.yaw;
@@ -2006,7 +2054,7 @@ void VRDevice::UpdateTableGrab()
    m_tablePos.y = clamp(placement.y, -500.f, 500.f);
    if (!m_fitLockbar)
       m_tableScale = placement.scale;
-   m_tablePos.z = clamp(placement.height - GetStandingLockbarHeight(ComputeScale()), -100.f, 100.f);
+   m_tablePos.z = clamp(placement.height - GetFloorHeight() - GetStandingLockbarHeight(ComputeScale()), -100.f, 100.f);
    m_worldDirty = true;
 }
 
@@ -2014,6 +2062,7 @@ VRDevice::ViewAdjustMode VRDevice::ToggleViewAdjustMode(ViewAdjustMode mode)
 {
    m_viewAdjustMode = (m_viewAdjustMode == mode) ? ViewAdjustMode::None : mode;
    m_grabEnabled = m_viewAdjustMode != ViewAdjustMode::None;
+   m_floorProbeRequested = true; // Under the new place of the table
    if (m_xrInputHandler)
    {
       constexpr float deadZone = 0.15f;
@@ -2066,7 +2115,10 @@ VRDevice::ViewAdjustMode VRDevice::ToggleViewAdjustMode(ViewAdjustMode mode)
    }
    // Persist the adjustments for all tables (the view offset and angles are also persisted when the player is closed)
    if (m_viewAdjustMode == ViewAdjustMode::None)
+   {
       SaveVRSettings(g_app->m_settings);
+      PLOGI << std::format("Table moved: size {:.0f}%, {:.1f} cm above the floor, tilted by {:.1f} degrees, floor at {:.1f} cm from the one of the headset", 100.f * m_scale, m_tablePos.z, m_tablePitch, GetFloorHeight());
+   }
    return m_viewAdjustMode;
 }
 #endif
@@ -2138,8 +2190,8 @@ void VRDevice::SetTableScale(float scale)
    { // Keep the current height
       const float height = m_tablePos.z + m_lockbarHeight;
       m_fitLockbar = false;
-      m_tablePos.z = clamp(height - GetStandingLockbarHeight(ComputeScale()), -100.f, 100.f);
       #if defined(ENABLE_XR)
+      m_tablePos.z = clamp(height - m_floorHeight - GetStandingLockbarHeight(ComputeScale()), -100.f, 100.f);
       if (m_floorKnown && fabsf(m_tablePos.z) < 7.f)
          m_tablePos.z = 0.f;
       m_lockbarSetByControllers = false; // Size is now user defined, keep it on recentering
@@ -2154,5 +2206,9 @@ void VRDevice::PlaceOnFloor()
    m_tablePos.z = 0.f;
    m_tablePitch = 0.f;
    m_worldDirty = true;
+   #if defined(ENABLE_XR)
+   m_floorProbeRequested = true;
+   PLOGI << std::format("Table placed on the floor, size {:.0f}%, floor at {:.1f} cm from the one of the headset", 100.f * m_scale, GetFloorHeight());
+   #endif
    SaveVRSettings(g_app->m_settings);
 }
