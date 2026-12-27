@@ -116,6 +116,9 @@ public:
    bool IsOpaque() const override { UpdateOpaque(); return m_isOpaque; }
    void SetIsOpaque(const bool v) const { m_isOpaque = v; m_isOpaqueDirty = false; }
 
+   // Free the pixels of an image which is going to be used through its compressed version. Nothing else can be done with the image afterwards
+   void ReleaseData() const;
+
    mutable std::shared_ptr<const struct AstcTexture> m_astc; // Compressed version, used instead of the data when uploading (set before sharing the image)
 
 private:
@@ -127,7 +130,7 @@ private:
 
    const unsigned int m_width, m_height;
    const uint64_t m_liveHash;
-   uint8_t* const m_data;
+   mutable uint8_t* m_data;
 
    string m_name;
 
@@ -193,6 +196,7 @@ private:
    const uint64_t m_liveHash;
 
    // These fields are (lazily) computed from the data, therefore they do not impact the constness of the object
+   mutable unsigned int m_loadedMaxTexDimension = 0; // Size limit used when the image was loaded, to be kept if it has to be decoded again
    mutable std::weak_ptr<BaseTexture> m_imageBuffer; // Decoded version of the texture in a format suitable for GPU sampling. Note that width and height of the decoded block can be different than width and height of the image since the surface can be limited to smaller sizes by the user or memory
    mutable HBITMAP m_hbmGDIVersion = nullptr;
    mutable bool m_isMD5Dirty = true;

@@ -222,7 +222,7 @@ bgfx::TextureHandle Sampler::GetCoreTexture(bool withMipmaps)
          {
             const Jitter::Scope scope("texture upload", &m_name);
             // The data are kept until they are uploaded
-            const bgfx::Memory* const mem = bgfx::makeRef(m_compressed->m_data.data(), static_cast<uint32_t>(m_compressed->m_data.size()),
+            const bgfx::Memory* const mem = bgfx::makeRef(m_compressed->GetData(), static_cast<uint32_t>(m_compressed->GetDataSize()),
                [](void*, void* userData) { delete static_cast<std::shared_ptr<const AstcTexture>*>(userData); }, new std::shared_ptr<const AstcTexture>(m_compressed));
             m_mipsTexture = bgfx::createTexture2D(m_width, m_height, m_compressed->m_mips > 1, 1, bgfx::TextureFormat::ASTC4x4, flags, mem);
             bgfx::setName(m_mipsTexture, m_name.c_str());

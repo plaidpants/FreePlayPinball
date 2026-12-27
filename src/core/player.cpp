@@ -957,7 +957,7 @@ Player::Player(PinTable *const table, const PlayMode playMode)
                      {
                         (compressed ? nAstcCompressed : nAstcCached)++;
                         astcRawSize += static_cast<size_t>(buffer->width()) * buffer->height() * 16 / 3; // As RGBA with mipmaps
-                        astcSize += buffer->m_astc->m_data.size();
+                        astcSize += buffer->m_astc->GetDataSize();
                      }
                      else
                         PLOGE << "Failed to compress image '" << image->m_name << '\'';
@@ -995,6 +995,14 @@ Player::Player(PinTable *const table, const PlayMode playMode)
                      // We could upload all images, but this would need support for dynamic change of 'force linear' and would lead to load all VR textures on lower end systems
                      // Instead we register it to the texture manager that will hold a strong reference and upload when needed
                      m_renderer->m_renderDevice->m_texMan.AddPendingUpload(image);
+                     #if defined(ENABLE_ASTC_TEXTURES)
+                     // Many images are never used (other cabinets, VR rooms,...): do not keep them twice, as the headset stops for longer when measuring the memory of a big app
+                     if (buffer->m_astc && buffer.use_count() <= 2) // This function and the texture manager
+                     {
+                        buffer->IsOpaque(); // Computed from the pixels
+                        buffer->ReleaseData();
+                     }
+                     #endif
                   }
                   if ((image->m_width > buffer->width()) || (image->m_height > buffer->height()))
                   {
@@ -1241,6 +1249,21 @@ Player::Player(PinTable *const table, const PlayMode playMode)
 #ifdef __ANDROID__
    // Give back the memory which was only needed for loading: the headset regularly measures the memory of the app, and this blocks it longer when there is more
    mallopt(M_PURGE, 0);
+   {
+      size_t images = 0, sounds = 0, meshes = 0;
+      for (const Texture *const image : m_ptable->m_vimage)
+         images += image->GetFileSize();
+      for (const auto *const sound : m_ptable->m_vsound)
+         sounds += sound->GetFileSize();
+      for (IEditable *const part : m_ptable->GetParts())
+         if (part->GetItemType() == ItemTypeEnum::eItemPrimitive)
+         {
+            const Mesh &mesh = static_cast<Primitive *>(part)->m_mesh;
+            meshes += mesh.NumVertices() * sizeof(Vertex3D_NoTex2) + mesh.NumIndices() * sizeof(unsigned int);
+         }
+      const struct mallinfo info = mallinfo();
+      PLOGI << std::format("Memory: {} MB allocated, {} MB free in the allocator | image files {} MB, sound files {} MB, meshes {} MB", info.uordblks >> 20, info.fordblks >> 20, images >> 20, sounds >> 20, meshes >> 20);
+   }
 #endif
 
    PLOGI << "Startup done"; // For profiling

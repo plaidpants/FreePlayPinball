@@ -15,10 +15,22 @@ class BaseTexture;
 // Image with all its mipmaps, compressed to ASTC 4x4 (1 byte per pixel)
 struct AstcTexture final
 {
+   AstcTexture() = default;
+   ~AstcTexture();
+   AstcTexture(const AstcTexture&) = delete;
+   AstcTexture& operator=(const AstcTexture&) = delete;
+
+   const uint8_t* GetData() const { return m_mapping ? m_mapping + m_mappingOffset : m_data.data(); }
+   size_t GetDataSize() const { return m_mapping ? m_mappingSize - m_mappingOffset : m_data.size(); }
+
    unsigned int m_width = 0;
    unsigned int m_height = 0;
    unsigned int m_mips = 0;
    std::vector<uint8_t> m_data;
+   // Or the cache file mapped in memory: it is only read when uploading the image, so images which are not used by the table do not take memory
+   const uint8_t* m_mapping = nullptr;
+   size_t m_mappingSize = 0;
+   size_t m_mappingOffset = 0;
 };
 
 #if defined(ENABLE_ASTC_TEXTURES)

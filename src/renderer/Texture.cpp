@@ -75,6 +75,13 @@ BaseTexture::~BaseTexture()
    SDL_aligned_free(m_data);
 }
 
+void BaseTexture::ReleaseData() const
+{
+   assert(m_astc && !m_isOpaqueDirty);
+   SDL_aligned_free(m_data);
+   m_data = nullptr;
+}
+
 unsigned int BaseTexture::pitch() const
 {
    return m_width * GetPixelSize(m_format);
@@ -1189,9 +1196,15 @@ size_t Texture::GetEstimatedGPUSize() const
 std::shared_ptr<const BaseTexture> Texture::GetRawBitmap(bool resizeOnLowMem, unsigned int maxTexDimension) const
 {
    auto buffer = m_imageBuffer.lock();
-   if (buffer)
+   if (buffer && buffer->datac() != nullptr) // Otherwise only the compressed version was kept
       return buffer;
    //PLOGD << "Decoding image " << m_name;
+   if (g_isMobile)
+   {
+      if (maxTexDimension != 0)
+         m_loadedMaxTexDimension = maxTexDimension;
+      maxTexDimension = m_loadedMaxTexDimension;
+   }
    buffer = std::shared_ptr<BaseTexture>(BaseTexture::CreateFromData(m_ppb->m_buffer.data(), m_ppb->m_buffer.size(), true, maxTexDimension, resizeOnLowMem));
    if (buffer && m_width != buffer->m_realWidth)
    {

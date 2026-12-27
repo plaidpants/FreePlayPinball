@@ -24,6 +24,9 @@ std::shared_ptr<Sampler> TextureManager::LoadTexture(ITexManCacheable* const mem
    {
       MapEntry& entry = it->second;
       std::shared_ptr<Sampler>& sampler = entry.samplers[variant];
+      // Only the compressed version was kept, which was made for sRGB: decode the image again if it is used as linear data
+      if (entry.pendingUpload && entry.pendingUpload->datac() == nullptr && force_linear_rgb && !BaseTexture::IsLinearFormat(entry.pendingUpload->m_format))
+         entry.pendingUpload = nullptr;
       if (entry.pendingUpload)
       {
          // Consumed by whichever variant asks first, dropping the strong reference that was keeping the decoded

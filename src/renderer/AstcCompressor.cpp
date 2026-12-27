@@ -11,6 +11,16 @@
 
 #include <astcenc.h>
 #include <fstream>
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+AstcTexture::~AstcTexture()
+{
+   if (m_mapping)
+      munmap(const_cast<uint8_t*>(m_mapping), m_mappingSize);
+}
 
 namespace
 {
@@ -71,20 +81,28 @@ void Downsample(const vector<uint8_t>& src, const unsigned int sw, const unsigne
 
 std::shared_ptr<const AstcTexture> ReadCache(const std::filesystem::path& path, const unsigned int width, const unsigned int height)
 {
-   std::ifstream file(path, std::ios::binary);
+   const int file = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+   if (file < 0)
+      return nullptr;
+   struct stat info;
    CacheHeader header;
+   const bool ok = fstat(file, &info) == 0 && read(file, &header, sizeof(header)) == static_cast<ssize_t>(sizeof(header)) && static_cast<uint64_t>(info.st_size) == sizeof(header) + static_cast<uint64_t>(header.m_size);
+   void* const mapping = ok ? mmap(nullptr, static_cast<size_t>(info.st_size), PROT_READ, MAP_PRIVATE, file, 0) : MAP_FAILED;
+   close(file); // The mapping stays valid
+   if (mapping == MAP_FAILED)
+      return nullptr;
+   auto texture = std::make_shared<AstcTexture>(); // Owns the mapping
+   texture->m_mapping = static_cast<const uint8_t*>(mapping);
+   texture->m_mappingSize = static_cast<size_t>(info.st_size);
+   texture->m_mappingOffset = sizeof(header);
    const CacheHeader expected;
-   if (!file || !file.read(reinterpret_cast<char*>(&header), sizeof(header)) || memcmp(header.m_magic, expected.m_magic, sizeof(header.m_magic)) != 0
+   if (memcmp(header.m_magic, expected.m_magic, sizeof(header.m_magic)) != 0
       || header.m_version != expected.m_version || header.m_width != width || header.m_height != height || header.m_mips != GetMipCount(width, height)
       || header.m_size != AstcCompressor::GetSize(width, height, header.m_mips))
       return nullptr;
-   auto texture = std::make_shared<AstcTexture>();
    texture->m_width = width;
    texture->m_height = height;
    texture->m_mips = header.m_mips;
-   texture->m_data.resize(header.m_size);
-   if (!file.read(reinterpret_cast<char*>(texture->m_data.data()), header.m_size))
-      return nullptr;
    return texture;
 }
 
@@ -207,7 +225,11 @@ std::shared_ptr<const AstcTexture> Load(const BaseTexture& image, const uint8_t 
    const std::shared_ptr<const AstcTexture> texture
       = Compress(static_cast<const uint8_t*>(image.datac()), image.width(), image.height(), image.HasAlpha() ? 4 : 3, !BaseTexture::IsLinearFormat(image.m_format));
    if (texture && !path.empty())
+   {
       WriteCache(path, *texture);
+      if (std::shared_ptr<const AstcTexture> cached = ReadCache(path, image.width(), image.height()); cached)
+         return cached; // Does not take memory until it is used
+   }
    return texture;
 }
 
