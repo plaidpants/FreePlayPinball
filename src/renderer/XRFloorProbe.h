@@ -85,8 +85,13 @@ public:
       }
       if (m_heights.size() < WantedPoints)
          return false;
-      m_requested = false;
       std::sort(m_heights.begin(), m_heights.end());
+      if (m_heights[m_heights.size() * 3 / 4] - m_heights[m_heights.size() / 4] > 0.04f)
+      { // Not a flat floor, or depth cameras just started: look again
+         m_heights.clear();
+         return false;
+      }
+      m_requested = false;
       floorHeight = m_heights[m_heights.size() / 2];
       PLOGI << std::format("Floor measured at {:.1f} cm from the one of the headset ({} points, half of them from {:.1f} to {:.1f} cm)", 100.f * floorHeight, m_heights.size(), 100.f * m_heights[m_heights.size() / 4], 100.f * m_heights[m_heights.size() * 3 / 4]);
       return true;

@@ -157,6 +157,8 @@ public:
    void SetTableScale(float scale);
    // Stand the table on the real floor, and make it level
    void PlaceOnFloor();
+   // Called by the logic thread for each frame, measures where the feet of the table are when needed
+   void UpdateTableFeet();
    bool IsLockFeetToGround() const { return m_lockFeetToGround; }
    void SetLockFeetToGround(bool lock) { m_lockFeetToGround = lock; m_worldDirty = true; }
 
@@ -184,6 +186,8 @@ private:
    float m_tableScale = 1.0f; // Size relative to the real machine, when not fitting a real lockbar
    bool m_fitLockbar = true;
    float ComputeScale() const;
+   std::atomic<int> m_feetMeasureDelay = 60; // Number of frames before measuring, 0 when there is nothing to do (at start, let the script show the cabinet)
+   std::atomic<float> m_feetHeight = 0.f; // Measured height of the lockbar above the feet at real size, in cm. 0 if unknown
    float GetStandingLockbarHeight(float scale) const; // Height of the lockbar when the table stands on the floor, in cm
    float m_lockbarWidth = 57.0f; // Real world width of the lockbar in cm
    float m_lockbarHeight = 85.0f; // Real world height (from ground) of the lockbar in cm

@@ -4,6 +4,7 @@
 #include "VRDevice.h"
 #include "Renderer.h"
 #include "Shader.h"
+#include "VRTableFeet.h"
 
 #include "core/VPApp.h"
 #include "core/vpversion.h"
@@ -2063,6 +2064,7 @@ VRDevice::ViewAdjustMode VRDevice::ToggleViewAdjustMode(ViewAdjustMode mode)
    m_viewAdjustMode = (m_viewAdjustMode == mode) ? ViewAdjustMode::None : mode;
    m_grabEnabled = m_viewAdjustMode != ViewAdjustMode::None;
    m_floorProbeRequested = true; // Under the new place of the table
+   m_feetMeasureDelay = 1;
    if (m_xrInputHandler)
    {
       constexpr float deadZone = 0.15f;
@@ -2181,7 +2183,62 @@ float VRDevice::GetStandingLockbarHeight(float scale) const
 {
    if (m_fitLockbar)
       return m_lockbarHeight;
+   if (const float feetHeight = m_feetHeight; feetHeight > 0.f)
+      return scale * feetHeight;
    return scale * clamp(VPUTOCM(g_pplayer->m_ptable->m_groundToLockbarHeight), 50.f, 150.f); // Do not trust tables which have a wrong value
+}
+
+void VRDevice::UpdateTableFeet()
+{
+   if (m_feetMeasureDelay == 0 || --m_feetMeasureDelay != 0)
+      return;
+
+   // Same transforms as the ones used for rendering (see RenderFrame), before placing the table in the room and without the tilt set by the user
+   PinTable* const table = g_pplayer->m_ptable;
+   const float width = table->m_right - table->m_left, length = table->m_bottom - table->m_top;
+   const float slope = table->GetPlayfieldSlope(), baseSlope = lerp(table->m_angletiltMin, table->m_angletiltMax, table->m_difficulty);
+   const Matrix3D flat = Matrix3D::MatrixScale(1.f, -1.f, 1.f) * Matrix3D::MatrixTranslate(-0.5f * width, length, 0.f);
+   const Matrix3D glass = Matrix3D::MatrixTranslate(0.f, 0.f, -table->m_glassBottomHeight);
+   const Matrix3D playfieldToLockbar = flat * Matrix3D::MatrixRotateX(ANGTORAD(slope)) * glass;
+   const Matrix3D cabinetToLockbar = flat * Matrix3D::MatrixTranslate(0.f, 0.f, table->m_glassBottomHeight - table->m_groundToLockbarHeight) * Matrix3D::MatrixRotateX(ANGTORAD(slope - baseSlope)) * glass;
+   VRTableFeet feet;
+   string lowestName[4];
+   vector<Vertex3Ds> vertices;
+   for (IEditable* const part : table->GetParts())
+   {
+      if (part->GetItemType() != ItemTypeEnum::eItemPrimitive || part->m_desktopBackdrop || !static_cast<Primitive*>(part)->m_d.m_visible || g_pplayer->IsVRRoomPart(part))
+         continue;
+      const PartGroupData::SpaceReference space = part->GetPartGroup() ? part->GetPartGroup()->GetReferenceSpace() : PartGroupData::SpaceReference::SR_PLAYFIELD;
+      if (space == PartGroupData::SpaceReference::SR_ROOM || (space == PartGroupData::SpaceReference::SR_CABINET_FEET && m_lockFeetToGround)) // These feet are always on the floor
+         continue;
+      vertices.clear();
+      static_cast<Primitive*>(part)->GetPlacedVertices(vertices);
+      const Matrix3D& toLockbar = space == PartGroupData::SpaceReference::SR_PLAYFIELD ? playfieldToLockbar : cabinetToLockbar;
+      float minX = FLT_MAX, maxX = -FLT_MAX;
+      for (Vertex3Ds& v : vertices)
+      {
+         v = toLockbar.MultiplyVectorNoPerspective(v);
+         minX = min(minX, v.x);
+         maxX = max(maxX, v.x);
+      }
+      if (maxX - minX > 1.6f * width) // Floor, carpet, shadow...
+         continue;
+      const VRTableFeet previous = feet;
+      for (const Vertex3Ds& v : vertices)
+         feet.Add(v.x / width, v.y / length - 0.5f, VPUTOCM(-v.z));
+      for (int i = 0; i < 4; i++)
+         if (feet.GetCorner(i) > previous.GetCorner(i))
+            lowestName[i] = part->GetName();
+   }
+
+   const float height = feet.GetStandingHeight(), previousHeight = m_feetHeight;
+   if (previousHeight > 0.f && height > 0.f && !m_fitLockbar && m_tablePos.z != 0.f) // Not standing on the floor: keep it where the user put it
+      m_tablePos.z = clamp(m_tablePos.z + m_scale * (previousHeight - height), -100.f, 100.f);
+   m_feetHeight = height;
+   m_worldDirty = true;
+   if (height != previousHeight)
+      PLOGI << std::format("Table stands {:.1f} cm under its lockbar (table file: {:.1f} cm). Lowest parts: {} {:.1f}, {} {:.1f}, {} {:.1f}, {} {:.1f} cm", height, VPUTOCM(table->m_groundToLockbarHeight), //
+         lowestName[0], feet.GetCorner(0), lowestName[1], feet.GetCorner(1), lowestName[2], feet.GetCorner(2), lowestName[3], feet.GetCorner(3));
 }
 
 void VRDevice::SetTableScale(float scale)
@@ -2205,6 +2262,7 @@ void VRDevice::PlaceOnFloor()
 {
    m_tablePos.z = 0.f;
    m_tablePitch = 0.f;
+   m_feetMeasureDelay = 1;
    m_worldDirty = true;
    #if defined(ENABLE_XR)
    m_floorProbeRequested = true;

@@ -511,6 +511,14 @@ void Primitive::GetBoundingVertices(vector<Vertex3Ds> &bounds, vector<Vertex3Ds>
    }
 }
 
+void Primitive::GetPlacedVertices(vector<Vertex3Ds> &vertices)
+{
+   RecalculateMatrices();
+   vertices.reserve(vertices.size() + m_mesh.NumVertices());
+   for (const Vertex3D_NoTex2 &v : m_mesh.m_vertices)
+      vertices.push_back(m_fullMatrix.MultiplyVectorNoPerspective(Vertex3Ds { v.x, v.y, v.z }));
+}
+
 // Ported at: VisualPinball.Engine/VPT/Primitive/PrimitiveMeshGenerator.cs
 
 void Primitive::CalculateBuiltinOriginal()

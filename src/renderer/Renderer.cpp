@@ -3213,6 +3213,10 @@ void Renderer::RenderFrame()
    // Update backdrop visibility and visibility mask
    // For the time being, the RenderFrame only support rendering one 3D view for main scene: dedicated 3D rendering for backglass, topper, apron are not yet implemented
    m_noBackdrop = (g_pplayer->m_vrDevice != nullptr) || (m_table->GetViewMode() == BG_FULLSCREEN);
+   #if defined(ENABLE_XR)
+   if (m_stereo3D == STEREO_VR)
+      g_pplayer->m_vrDevice->UpdateTableFeet();
+   #endif
    if (g_pplayer->m_vrDevice)
       m_visibilityMask = m_vrApplyColorKey ? PartGroupData::PlayerModeVisibilityMask::PMVM_MIXED_REALITY : PartGroupData::PlayerModeVisibilityMask::PMVM_VIRTUAL_REALITY;
    else if (m_table->GetViewMode() == BG_FULLSCREEN)

@@ -274,6 +274,7 @@ public:
    bool IsShownInEditor() const final { return m_d.m_displayTexture || (IsPlayfield() && GetPTable() && GetPTable()->m_winEditorBackdrop); }
 
    void GetBoundingVertices(vector<Vertex3Ds> &bounds, vector<Vertex3Ds> *const legacy_bounds) final;
+   void GetPlacedVertices(vector<Vertex3Ds> &vertices); // All the vertices of the mesh, at their current position in the space of the part
 
 public:
    float GetDepth(const Vertex3Ds &viewDir) const final;
