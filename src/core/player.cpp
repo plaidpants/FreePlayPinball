@@ -3,6 +3,7 @@
 #include "core/stdafx.h"
 #include "core/VRRoomScript.h"
 #include "core/VRBackglassPanel.h"
+#include "core/VRSideDisplay.h"
 #include "input/FactorySettings.h"
 
 #include <iomanip>
@@ -16,6 +17,8 @@
 #include "core/VPApp.h"
 #include "core/VPXPluginAPIImpl.h"
 #include "parts/ball.h"
+#include <semaphore>
+#include <unordered_map>
 #include "parts/dispreel.h"
 #include "parts/flasher.h"
 #include "parts/light.h"
@@ -460,21 +463,24 @@ Player::Player(PinTable *const table, const PlayMode playMode)
       const string lowerScript = lowerCase(m_ptable->m_script_text);
       const bool hasVRNames = lowerScript.find("vrroom") != string::npos || lowerScript.find("vr_room") != string::npos
          || std::ranges::any_of(m_ptable->GetParts(), [](const IEditable *part) { return lowerCase(part->GetName()).starts_with("vr"); });
+      vector<Flasher *> sideFlashers;
+      vector<VRSideDisplay::Part> sideParts;
       for (IEditable *const part : m_ptable->GetParts())
       {
          if (part->GetItemType() != ItemTypeEnum::eItemFlasher || part->m_desktopBackdrop)
             continue;
          Flasher *const flasher = static_cast<Flasher *>(part);
-         if (flasher->m_d.m_renderMode == FlasherData::FLASHER || (flasher->m_d.m_renderMode == FlasherData::EXT_RENDER && flasher->m_d.m_renderStyle == VPXWindowId::VPXWINDOW_Backglass))
-            continue;
-         // Tables made before VR put a display beside the playfield, where the desktop view has some room: it would float in the air
-         const float x = flasher->m_curve.GetCenter().x;
-         if (!hasVRNames && (x < m_ptable->m_left || x > m_ptable->m_right))
+         const bool isDisplay = flasher->m_d.m_renderMode != FlasherData::FLASHER;
+         // Displays beside the playfield, for the desktop view: moved below to the place of a real one
+         const Vertex2D &lo = flasher->m_curve.GetMinBound(), &hi = flasher->m_curve.GetMaxBound();
+         if (!hasVRNames && (hi.x <= m_ptable->m_left || lo.x >= m_ptable->m_right) && flasher->m_d.m_rotY == 0.f && flasher->m_d.m_rotZ == 0.f)
          {
-            PLOGI << "Display '" << flasher->GetName() << "' is beside the playfield, for the desktop view: hidden in VR";
-            m_desktopSideDisplays.push_back(flasher);
+            const Vertex2D center = flasher->m_curve.GetCenter();
+            sideParts.push_back({ center.x, center.y, flasher->m_d.m_height, hi.x - lo.x, hi.y - lo.y, flasher->m_d.m_rotX, isDisplay, static_cast<int>(sideFlashers.size()) });
+            sideFlashers.push_back(flasher);
+            continue;
          }
-         else
+         if (isDisplay && !(flasher->m_d.m_renderMode == FlasherData::EXT_RENDER && flasher->m_d.m_renderStyle == VPXWindowId::VPXWINDOW_Backglass))
             m_tableVRDisplays.push_back(flasher);
       }
       ReplaceVRBackglassPlaceholders();
@@ -518,7 +524,7 @@ Player::Player(PinTable *const table, const PlayMode playMode)
          m_implicitVRDMD->SetName(m_ptable->GetUniqueName(L"vr_dmd"s));
          const float dmdWidth = 0.7f * (m_ptable->m_right - m_ptable->m_left); // Roughly the size of a real 128x32 DMD compared to a standard playfield width
          const float dmdHeight = dmdWidth * 0.25f;
-         const float panelHeight = dmdHeight * 1.3f;
+         const float panelHeight = 0.36f * (m_ptable->m_right - m_ptable->m_left); // Speaker panel of a real machine
          if (!hasOwnDisplay)
             dmdPanelHeight = panelHeight; // Keep the backglass position of tables with their own display, as the standard display is only a fallback there
          m_implicitVRDMD->Scale(dmdWidth / flasherWidth, dmdHeight / flasherHeight, Vertex2D {}, true);
@@ -546,6 +552,36 @@ Player::Player(PinTable *const table, const PlayMode playMode)
             m_ptable->AddPart(m_implicitVRScoreView);
             m_implicitVRScoreView->Release();
          }
+      }
+
+      if (m_implicitVRDMD)
+      {
+         const float tableWidth = m_ptable->m_right - m_ptable->m_left;
+         const vector<VRSideDisplay::Part> moved = VRSideDisplay::Move(sideParts,
+            { 0.5f * (m_ptable->m_left + m_ptable->m_right), 0.f, m_implicitVRDMD->m_d.m_height, 0.7f * tableWidth, 0.3f * tableWidth });
+         for (const VRSideDisplay::Part &part : moved)
+         {
+            Flasher *const flasher = sideFlashers[part.id];
+            const VRSideDisplay::Part &from = sideParts[part.id];
+            const float scale = part.width / from.width;
+            flasher->Scale(scale, scale, flasher->m_curve.GetCenter(), false);
+            const Vertex2D center = flasher->m_curve.GetCenter();
+            flasher->Translate(Vertex2D { part.x - center.x, m_ptable->m_top + part.y - center.y });
+            flasher->m_d.m_height = part.z;
+            flasher->m_d.m_rotX = part.rotX;
+         }
+         if (!moved.empty())
+         {
+            Flasher *const panel = sideFlashers[moved.front().id];
+            m_tableVRDisplays.push_back(panel); // The standard one is only shown when the script hides it
+            PLOGI << std::format("Display '{}' was beside the playfield, for the desktop view: moved to the backbox with {} parts on it", panel->GetName(), moved.size() - 1);
+         }
+         else if (!sideParts.empty())
+            PLOGI << sideParts.size() << " flashers beside the playfield, not seen as a display";
+         // Other displays, which show the same thing
+         for (Flasher *const flasher : sideFlashers)
+            if (flasher->m_d.m_renderMode == FlasherData::DMD && std::ranges::none_of(moved, [&](const VRSideDisplay::Part &part) { return sideFlashers[part.id] == flasher; }))
+               m_tableVRDisplays.push_back(flasher);
       }
 
       // Tables not designed for VR often place art flashers beyond the playfield top edge for cabinet (full screen) views, typically the backglass
@@ -923,6 +959,43 @@ Player::Player(PinTable *const table, const PlayMode playMode)
       std::atomic<size_t> astcRawSize = 0, astcSize = 0;
       const uint64_t astcStart = usec();
       #endif
+      // Tables with baked lighting have the whole playfield in a few very large images, and others a detailed picture of it: with the common limit, they
+      // would be blurry when leaning over the table. They get a higher one, depending on the memory needed by all of them.
+      std::unordered_map<const Texture *, unsigned int> detailedImages;
+      #if defined(ENABLE_ASTC_TEXTURES)
+      if (useAstc && maxTexDim < 4096)
+      {
+         string playfieldImage = m_ptable->m_image;
+         for (const IEditable *const part : m_ptable->GetParts())
+            if (part->GetItemType() == ItemTypeEnum::eItemPrimitive && static_cast<const Primitive *>(part)->IsPlayfield() && !static_cast<const Primitive *>(part)->m_d.m_szImage.empty())
+               playfieldImage = static_cast<const Primitive *>(part)->m_d.m_szImage;
+         vector<const Texture *> candidates;
+         for (const Texture *const image : m_ptable->m_vimage)
+            if (!image->IsHDR() && max(image->m_width, image->m_height) > maxTexDim && (lowerCase(image->m_name).starts_with("vlm.") || StrCompareNoCase(image->m_name, playfieldImage)))
+               candidates.push_back(image);
+         for (const unsigned int limit : { 4096u, 3072u, 2048u })
+         {
+            if (limit <= maxTexDim || candidates.empty())
+               break;
+            double megabytes = 0.;
+            for (const Texture *const image : candidates)
+            {
+               const double scale = min(1., static_cast<double>(limit) / static_cast<double>(max(image->m_width, image->m_height)));
+               megabytes += scale * scale * static_cast<double>(image->m_width) * static_cast<double>(image->m_height) * (4. / 3.) / (1024. * 1024.); // 1 byte per pixel, with mipmaps
+            }
+            if (megabytes > 200. && limit > 2048u)
+               continue;
+            if (megabytes <= 300.)
+            {
+               for (const Texture *const image : candidates)
+                  detailedImages[image] = limit;
+               PLOGI << std::format("Detailed images: {} playfield images limited to {} instead of {}, {:.0f} MB", candidates.size(), limit, maxTexDim, megabytes);
+            }
+            break;
+         }
+      }
+      #endif
+      std::counting_semaphore<8> detailedLoads(2); // They need a lot of memory while being loaded
       auto loadImage = [&, progressPos = m_progressDialog.GetProgress() + progressPhysicLength, maxTexDim, preloadCache, this](
                           Texture *image, bool resizeOnLowMem)
       {
@@ -956,7 +1029,11 @@ Player::Player(PinTable *const table, const PlayMode playMode)
                std::this_thread::sleep_for(std::chrono::milliseconds(100));
             else
             {
-               const auto buffer = image->GetRawBitmap(resizeOnLowMem, maxTexDim);
+               const auto detailed = detailedImages.find(image);
+               const bool isDetailed = detailed != detailedImages.end();
+               if (isDetailed)
+                  detailedLoads.acquire();
+               const auto buffer = image->GetRawBitmap(resizeOnLowMem, isDetailed ? detailed->second : maxTexDim);
                #if defined(ENABLE_ASTC_TEXTURES)
                if (useAstc && buffer && buffer->m_astc == nullptr && AstcCompressor::IsCandidate(*buffer))
                {
@@ -984,6 +1061,8 @@ Player::Player(PinTable *const table, const PlayMode playMode)
                   }
                }
                #endif
+               if (isDetailed)
+                  detailedLoads.release();
                const std::lock_guard<std::mutex> lock(mutex);
                if (buffer)
                {
@@ -1515,7 +1594,6 @@ Player::~Player()
    }
 
    m_vrBackglassPlaceholders.clear();
-   m_desktopSideDisplays.clear();
    m_tableVRDisplays.clear();
    m_tableVRSegments.clear();
    m_vrBackbox = VRBackbox();
@@ -2687,8 +2765,6 @@ void Player::PrepareFrame()
          PLOGI << "The table shows its own segment displays, hiding the standard one";
       }
    }
-   for (Flasher *const display : m_desktopSideDisplays)
-      display->m_d.m_isVisible = false;
    for (const auto &[primitive, flasher] : m_vrBackglassPlaceholders) // The script only knows the part it was made with
       flasher->m_d.m_isVisible = primitive->m_d.m_visible;
 

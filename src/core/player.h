@@ -364,7 +364,6 @@ public:
    Flasher *m_implicitVRDMD = nullptr; // Standard VR DMD for tables without their own 3D display (or with all of them hidden)
    vector<const IEditable *> m_tableVRSegments; // Parts of the table drawing segment displays in its VR backbox (hundreds of small flashers or primitives)
    bool m_tableVRSegmentsUsed = false; // They were seen lit: the table has its own VR display
-   vector<Flasher *> m_desktopSideDisplays; // Displays put beside the playfield for the desktop view, hidden in VR
    vector<std::pair<Primitive *, Flasher *>> m_vrBackglassPlaceholders; // Pictures standing for the backglass, with the live backglass drawn in their place
    vector<Flasher *> m_tableVRDisplays; // Table own 3D displays (display flashers not part of the desktop backdrop)
    Flasher *m_implicitVRScoreView = nullptr; // Standard VR score display (ScoreView layouts) at the same place, for machines with segment displays and no DMD

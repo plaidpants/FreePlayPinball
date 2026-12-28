@@ -200,14 +200,20 @@ inline int FindFloor(const Image& img)
    std::vector<float> wood(h);
    for (int y = 0; y < h; y++)
    {
-      int count = 0, total = 0;
+      int count = 0, total = 0, nEmpty = 0;
       for (int x = 0; x < w; x += step, total++)
       {
          const uint8_t* const p = img.At(x, y);
          const int r = p[0], g = p[1], b = p[2];
+         if (std::max({ r, g, b }) <= 12 || (img.bpp == 4 && p[3] <= 24)) // Band left empty for the playfield
+         {
+            nEmpty++;
+            continue;
+         }
          count += g >= b && (r - b) * 4 > r && (r - g) * 6 > r && (r - g) * 10 < r * 7 && (img.bpp == 3 || p[3] > 24) ? 1 : 0;
       }
-      wood[y] = static_cast<float>(count) / static_cast<float>(total);
+      // The gap between the wall and the floor is dark over the full width
+      wood[y] = static_cast<float>(count) / static_cast<float>(nEmpty * 2 > total ? total : total - nEmpty);
    }
    // From the bottom, as long as the rows are made of wood (a few pixels of a reflection or of a dark gap between boards are allowed)
    const int smooth = std::max(1, h / 25); // Rows between the boards may have another color
@@ -223,7 +229,7 @@ inline int FindFloor(const Image& img)
       if (wood[y] > 0.7f)
          floor = y;
    }
-   if (h - floor < h / 6 || floor < h / 4) // Too small to be a floor, or a picture with warm colors
+   if (h - floor < h / 12 || floor < h / 4) // Too small to be a floor, or a picture with warm colors
       return h;
    // The wall must be something else
    float above = 0.f;
@@ -274,6 +280,7 @@ inline Rect FindPictureOnWall(const Image& img)
    // Groups of colored blocks
    std::vector<uint8_t> seen(hue.size());
    std::vector<int> stack;
+   std::vector<Rect> groups;
    int bestHues = 3;
    for (int start = 0; start < static_cast<int>(hue.size()); start++)
    {
@@ -319,6 +326,8 @@ inline Rect FindPictureOnWall(const Image& img)
       while (y1 > y0 && rows[y1 - 1] * 4 < x1 - x0)
          y1--;
       const int cw = x1 - x0, ch = y1 - y0;
+      if (cw * ch >= mw * mh / 60)
+         groups.push_back({ static_cast<float>(x0 * n), static_cast<float>(y0 * n), static_cast<float>(x1 * n), static_cast<float>(y1 * n) });
       if (cw < mw / 8 || ch < mh / 5 || cw * 10 < ch * 7 || cw * 10 > ch * 18 || count * 100 < cw * ch * 55)
          continue;
       int nUsed = 0;
@@ -330,7 +339,99 @@ inline Rect FindPictureOnWall(const Image& img)
          best = { static_cast<float>(x0 * n), static_cast<float>(y0 * n), static_cast<float>(x1 * n), static_cast<float>(y1 * n) };
       }
    }
+   // Dark areas may split the picture in several groups
+   if (best.x1 > best.x0)
+   {
+      const Rect found = best;
+      const float height = found.y1 - found.y0, width = found.x1 - found.x0;
+      for (const Rect& g : groups)
+      {
+         const float shared = std::min(found.x1, g.x1) - std::max(found.x0, g.x0), sharedY = std::min(found.y1, g.y1) - std::max(found.y0, g.y0);
+         // Inside the picture on one direction, so only making it a bit larger on the other one
+         const bool isBeside = sharedY >= 0.8f * (g.y1 - g.y0) && shared > 0.f && g.x1 - g.x0 < 0.8f * width;
+         const bool isUnder = shared >= 0.8f * (g.x1 - g.x0) && sharedY > 0.f && g.y1 - g.y0 < 0.8f * height;
+         if (isBeside || isUnder)
+            best = { std::min(best.x0, g.x0), std::min(best.y0, g.y0), std::max(best.x1, g.x1), std::max(best.y1, g.y1) };
+      }
+   }
    return best;
+}
+
+// Pictures hung on a plain wall, on which each row has a single color except for them. Unlike above, they may have no color. Sorted from left to right.
+inline std::vector<Rect> FindPicturesOnPlainWall(const Image& img)
+{
+   const int w = img.width, h = img.height;
+   std::vector<uint8_t> other(static_cast<size_t>(w) * h);
+   size_t nOther = 0;
+   std::vector<uint8_t> line(w);
+   for (int y = 0; y < h; y++)
+   {
+      int median[3];
+      for (int c = 0; c < 3; c++)
+      {
+         for (int x = 0; x < w; x++)
+            line[x] = img.At(x, y)[c];
+         std::nth_element(line.begin(), line.begin() + w / 2, line.end());
+         median[c] = line[w / 2];
+      }
+      if (std::max({ median[0], median[1], median[2] }) <= 20) // Band left empty for the playfield, not a wall
+         return {};
+      for (int x = 0; x < w; x++)
+      {
+         const uint8_t* const p = img.At(x, y);
+         const bool isOther = std::max({ std::abs(p[0] - median[0]), std::abs(p[1] - median[1]), std::abs(p[2] - median[2]) }) > 28;
+         other[static_cast<size_t>(y) * w + x] = isOther;
+         nOther += isOther ? 1 : 0;
+      }
+   }
+   std::vector<Rect> pictures;
+   if (nOther * 100 > other.size() * 45)
+      return pictures;
+   std::vector<int> stack;
+   for (int start = 0; start < w * h; start++)
+   {
+      if (other[start] != 1)
+         continue;
+      int x0 = w, x1 = 0, y0 = h, y1 = 0, count = 0;
+      std::vector<int> columns(w), rows(h);
+      stack.assign(1, start);
+      other[start] = 2;
+      while (!stack.empty())
+      {
+         const int i = stack.back(), x = i % w, y = i / w;
+         stack.pop_back();
+         x0 = std::min(x0, x);
+         x1 = std::max(x1, x + 1);
+         y0 = std::min(y0, y);
+         y1 = std::max(y1, y + 1);
+         count++;
+         columns[x]++;
+         rows[y]++;
+         constexpr int reach = 2;
+         for (int ny = std::max(0, y - reach); ny <= std::min(h - 1, y + reach); ny++)
+            for (int nx = std::max(0, x - reach); nx <= std::min(w - 1, x + reach); nx++)
+               if (const int k = ny * w + nx; other[k] == 1)
+               {
+                  other[k] = 2;
+                  stack.push_back(k);
+               }
+      }
+      // Without the shadow of the frame
+      while (x0 < x1 && columns[x0] * 4 < y1 - y0)
+         x0++;
+      while (x1 > x0 && columns[x1 - 1] * 4 < y1 - y0)
+         x1--;
+      while (y0 < y1 && rows[y0] * 4 < x1 - x0)
+         y0++;
+      while (y1 > y0 && rows[y1 - 1] * 4 < x1 - x0)
+         y1--;
+      const int cw = x1 - x0, ch = y1 - y0;
+      if (cw < w / 10 || ch < h / 4 || cw * 10 < ch * 6 || cw * 10 > ch * 20 || count * 100 < cw * ch * 45)
+         continue;
+      pictures.push_back({ static_cast<float>(x0), static_cast<float>(y0), static_cast<float>(x1), static_cast<float>(y1) });
+   }
+   std::ranges::sort(pictures, {}, &Rect::x0);
+   return pictures;
 }
 
 inline Layout AnalyzeArt(const Image& img, int backdropHeight);
@@ -358,7 +459,25 @@ inline Layout Analyze(const Image& img)
    floor -= 2 + floor / 50; // Without the edge of the floor
    const Image reducedWall { reduced.data, reduced.width, floor, reduced.bpp };
    Layout layout;
-   if (const Rect picture = FindPictureOnWall(reducedWall); picture.x1 > picture.x0)
+   const std::vector<Rect> pictures = FindPicturesOnPlainWall(reducedWall);
+   if (pictures.size() == 2 && std::min(pictures[0].y1, pictures[1].y1) - std::max(pictures[0].y0, pictures[1].y0) > 0.7f * std::max(pictures[0].y1 - pictures[0].y0, pictures[1].y1 - pictures[1].y0)
+      && pictures[0].x1 <= pictures[1].x0)
+   {
+      // One next to the other, over their common height
+      layout.leftX = static_cast<int>(pictures[0].x0) * k;
+      layout.leftW = static_cast<int>(pictures[0].x1 - pictures[0].x0) * k;
+      layout.rightX = static_cast<int>(pictures[1].x0) * k;
+      layout.rightW = static_cast<int>(pictures[1].x1 - pictures[1].x0) * k;
+      layout.top = static_cast<int>(std::max(pictures[0].y0, pictures[1].y0)) * k;
+      layout.bottom = static_cast<int>(std::min(pictures[0].y1, pictures[1].y1)) * k;
+      layout.shiftX = static_cast<float>(layout.leftW);
+      layout.contentW = static_cast<float>(layout.leftW + layout.rightW);
+      layout.contentH = static_cast<float>(layout.bottom - layout.top);
+      layout.aspect = layout.contentW / layout.contentH;
+      layout.emptyStart.assign(layout.bottom - layout.top, layout.leftX + layout.leftW);
+      layout.emptyEnd.assign(layout.bottom - layout.top, layout.rightX);
+   }
+   else if (const Rect picture = pictures.size() == 1 ? pictures[0] : FindPictureOnWall(reducedWall); picture.x1 > picture.x0)
    {
       layout.leftX = static_cast<int>(picture.x0) * k;
       layout.leftW = static_cast<int>(picture.x1 - picture.x0) * k;
