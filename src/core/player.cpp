@@ -2,6 +2,8 @@
 
 #include "core/stdafx.h"
 #include "core/VRRoomScript.h"
+#include "core/VRBackglassPanel.h"
+#include "input/FactorySettings.h"
 
 #include <iomanip>
 #include <ctime>
@@ -455,9 +457,27 @@ Player::Player(PinTable *const table, const PlayMode playMode)
       // and would have no visible DMD: add one at the standard cabinet position (speaker panel, just under the backglass).
       // Tables with their own 3D display may still hide it (for example when their VR room is disabled in the script): the standard display is then
       // only shown while none of the table displays is visible (see PrepareFrame).
+      const string lowerScript = lowerCase(m_ptable->m_script_text);
+      const bool hasVRNames = lowerScript.find("vrroom") != string::npos || lowerScript.find("vr_room") != string::npos
+         || std::ranges::any_of(m_ptable->GetParts(), [](const IEditable *part) { return lowerCase(part->GetName()).starts_with("vr"); });
       for (IEditable *const part : m_ptable->GetParts())
-         if (part->GetItemType() == ItemTypeEnum::eItemFlasher && !part->m_desktopBackdrop && static_cast<Flasher *>(part)->m_d.m_renderMode != FlasherData::FLASHER)
-            m_tableVRDisplays.push_back(static_cast<Flasher *>(part));
+      {
+         if (part->GetItemType() != ItemTypeEnum::eItemFlasher || part->m_desktopBackdrop)
+            continue;
+         Flasher *const flasher = static_cast<Flasher *>(part);
+         if (flasher->m_d.m_renderMode == FlasherData::FLASHER || (flasher->m_d.m_renderMode == FlasherData::EXT_RENDER && flasher->m_d.m_renderStyle == VPXWindowId::VPXWINDOW_Backglass))
+            continue;
+         // Tables made before VR put a display beside the playfield, where the desktop view has some room: it would float in the air
+         const float x = flasher->m_curve.GetCenter().x;
+         if (!hasVRNames && (x < m_ptable->m_left || x > m_ptable->m_right))
+         {
+            PLOGI << "Display '" << flasher->GetName() << "' is beside the playfield, for the desktop view: hidden in VR";
+            m_desktopSideDisplays.push_back(flasher);
+         }
+         else
+            m_tableVRDisplays.push_back(flasher);
+      }
+      ReplaceVRBackglassPlaceholders();
       const bool hasOwnDisplay = !m_tableVRDisplays.empty();
       float dmdPanelHeight = 0.f;
 
@@ -597,7 +617,7 @@ Player::Player(PinTable *const table, const PlayMode playMode)
          // Not done when art flashers were already moved to the backglass position above.
          const bool hasReels = m_ptable->GetEMReelsEnabled()
             && std::ranges::any_of(m_ptable->GetParts(), [](const IEditable *part) { return part->GetItemType() == ItemTypeEnum::eItemDispReel; });
-         m_vrTableHasBackglass = !backglassFlashers.empty();
+         m_vrTableHasBackglass = !backglassFlashers.empty() || !m_vrBackglassPlaceholders.empty();
          m_vrDesktopBackdropBackglass = backglassFlashers.empty() && (hasReels || m_ptable->GetImage(m_ptable->m_BG_image[BG_DESKTOP]) != nullptr);
          if (m_vrDesktopBackdropBackglass)
          {
@@ -1138,6 +1158,18 @@ Player::Player(PinTable *const table, const PlayMode playMode)
                }
          }
       }
+
+      // Load the factory settings of the machines which need it when their ROM has no saved memory yet. Checked before the script starts the ROM
+      if (g_isMobile)
+         if (const FactorySettings::Machine machine = FactorySettings::Identify(lowerCase(script)); machine.menu == FactorySettings::Menu::Long || machine.menu == FactorySettings::Menu::Short)
+         {
+            const std::filesystem::path nvram = m_ptable->m_filename.parent_path() / "pinmame" / "nvram" / (machine.rom + ".nv");
+            const bool exists = !find_case_insensitive_file_path(nvram).empty();
+            PLOGI << "Machine '" << machine.rom << "' needs its factory settings to accept coins, saved memory: " << (exists ? "found" : "none");
+            if (!exists)
+               m_pininput.LoadFactorySettings(machine.menu);
+         }
+
       m_scriptInterpreter->Evaluate(m_pluginAPI.ApplyScriptCOMObjectOverrides(script), false);
 
       // Fire Init event for table object itself and all table parts, also fire Animate event of parts having it, since initial setup is considered as the initial animation event
@@ -1262,7 +1294,8 @@ Player::Player(PinTable *const table, const PlayMode playMode)
             meshes += mesh.NumVertices() * sizeof(Vertex3D_NoTex2) + mesh.NumIndices() * sizeof(unsigned int);
          }
       const struct mallinfo info = mallinfo();
-      PLOGI << std::format("Memory: {} MB allocated, {} MB free in the allocator | image files {} MB, sound files {} MB, meshes {} MB", info.uordblks >> 20, info.fordblks >> 20, images >> 20, sounds >> 20, meshes >> 20);
+      const long long freeMB = static_cast<long long>(info.fordblks) / (1024 * 1024);
+      PLOGI << std::format("Memory: {} MB allocated, {} MB free in the allocator | image files {} MB, sound files {} MB, meshes {} MB", info.uordblks >> 20, max(freeMB, 0LL), images >> 20, sounds >> 20, meshes >> 20);
    }
 #endif
 
@@ -1481,6 +1514,8 @@ Player::~Player()
       m_implicitVRBackglass = nullptr;
    }
 
+   m_vrBackglassPlaceholders.clear();
+   m_desktopSideDisplays.clear();
    m_tableVRDisplays.clear();
    m_tableVRSegments.clear();
    m_vrBackbox = VRBackbox();
@@ -2652,6 +2687,11 @@ void Player::PrepareFrame()
          PLOGI << "The table shows its own segment displays, hiding the standard one";
       }
    }
+   for (Flasher *const display : m_desktopSideDisplays)
+      display->m_d.m_isVisible = false;
+   for (const auto &[primitive, flasher] : m_vrBackglassPlaceholders) // The script only knows the part it was made with
+      flasher->m_d.m_isVisible = primitive->m_d.m_visible;
+
    const bool tableDisplayVisible = m_tableVRSegmentsUsed || std::ranges::any_of(m_tableVRDisplays, [](const Flasher *display) { return display->m_d.m_isVisible; });
    if (m_implicitVRDMD)
    {
@@ -3094,6 +3134,66 @@ void Player::UpdateVRBackbox()
    {
       speaker->m_d.m_vPosition.z = base + 0.5f * m_vrBackbox.panelHeight;
       speaker->m_d.m_visible = m_vrBackboxHasDisplay;
+   }
+}
+
+// VR tables made for older versions have a part with an image named 'backglassimage', on which the backglass was drawn. PinTable replaces the simple
+// ones when loading, but not the ones modeled in 3D (nor when the script shows the part again): without this, the instructions written in the
+// image would be seen instead of the backglass. A live backglass is added at the same place, the part being hidden while something is drawn on it.
+void Player::ReplaceVRBackglassPlaceholders()
+{
+   bool hasLiveBackglass = false;
+   vector<Primitive *> placeholders;
+   for (IEditable *const part : m_ptable->GetParts())
+   {
+      if (part->m_desktopBackdrop)
+         continue;
+      if (part->GetItemType() == ItemTypeEnum::eItemFlasher)
+      {
+         Flasher *const flasher = static_cast<Flasher *>(part);
+         if (flasher->m_d.m_renderMode == FlasherData::FLASHER && StrCompareNoCase(flasher->m_d.m_szImageA, "backglassimage"s))
+         {
+            PLOGI << "VR backglass drawn on flasher '" << flasher->GetName() << '\'';
+            flasher->m_d.m_renderMode = FlasherData::EXT_RENDER;
+            flasher->m_d.m_renderStyle = VPXWindowId::VPXWINDOW_Backglass;
+         }
+         hasLiveBackglass |= flasher->m_d.m_renderMode == FlasherData::EXT_RENDER && flasher->m_d.m_renderStyle == VPXWindowId::VPXWINDOW_Backglass;
+      }
+      else if (part->GetItemType() == ItemTypeEnum::eItemPrimitive && StrCompareNoCase(static_cast<Primitive *>(part)->m_d.m_szImage, "backglassimage"s))
+         placeholders.push_back(static_cast<Primitive *>(part));
+   }
+   for (Primitive *const primitive : placeholders)
+   {
+      primitive->m_vrBackglassPlaceholder = true;
+      if (hasLiveBackglass)
+         continue;
+      const Matrix3D &transform = primitive->RecalculateMatrices();
+      vector<vec3> vertices(primitive->m_mesh.m_vertices.size());
+      for (size_t i = 0; i < vertices.size(); i++)
+         vertices[i] = transform * primitive->m_mesh.m_vertices[i];
+      VRBackglassPanel::Panel panel;
+      if (!VRBackglassPanel::Find(vertices, primitive->m_mesh.m_indices, panel))
+      {
+         PLOGW << "VR backglass part '" << primitive->GetName() << "' is not a panel facing the player: left as it is";
+         continue;
+      }
+      Flasher *const flasher = (Flasher *)EditableRegistry::CreateAndInit(ItemTypeEnum::eItemFlasher, m_ptable, 0.f, 0.f);
+      if (flasher == nullptr)
+         continue;
+      flasher->SetName(m_ptable->GetUniqueName(L"vr_table_backglass"s));
+      flasher->Scale(panel.width / 100.f, panel.height / 100.f, Vertex2D {}, true); // From the default size of a flasher
+      flasher->Translate(Vertex2D(panel.x, panel.y));
+      flasher->m_d.m_height = panel.z;
+      flasher->m_d.m_rotX = panel.rotX;
+      flasher->m_d.m_renderMode = FlasherData::EXT_RENDER;
+      flasher->m_d.m_renderStyle = VPXWindowId::VPXWINDOW_Backglass;
+      flasher->m_d.m_depthBias = primitive->m_d.m_depthBias;
+      flasher->m_d.m_isVisible = primitive->m_d.m_visible;
+      m_ptable->AddPart(flasher);
+      flasher->Release();
+      m_vrBackglassPlaceholders.emplace_back(primitive, flasher);
+      hasLiveBackglass = true;
+      PLOGI << std::format("VR backglass drawn in place of part '{}': {:.0f} x {:.0f} at ({:.0f}, {:.0f}, {:.0f}), rotation {:.1f}", primitive->GetName(), panel.width, panel.height, panel.x, panel.y, panel.z, panel.rotX);
    }
 }
 

@@ -1006,6 +1006,9 @@ void Primitive::Render(const unsigned int renderMask)
    if (!m_d.m_visible || m_skipRendering)
       return;
 
+   if (m_vrBackglassPlaceholder && g_pplayer && g_pplayer->m_ancillarySceneContent[VPXWindowId::VPXWINDOW_Backglass])
+      return;
+
    const bool isStaticOnly = renderMask & Renderer::STATIC_ONLY;
    const bool isDynamicOnly = renderMask & Renderer::DYNAMIC_ONLY;
    const bool isReflectionPass = renderMask & Renderer::REFLECTION_PASS;

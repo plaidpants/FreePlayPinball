@@ -2,6 +2,7 @@
 
 #include "core/stdafx.h"
 #include "InputManager.h"
+#include "FactorySettings.h"
 
 #include "core/player.h"
 #include "core/TournamentFile.h"
@@ -482,6 +483,8 @@ void InputManager::ProcessInput()
 
    UpdateRumble();
 
+   UpdateButtonSequence();
+
    // Handle automatic start
    if (m_player->m_ptable->m_tblAutoStartEnabled)
       Autostart(m_player->m_ptable->m_tblAutoStart, m_player->m_ptable->m_tblAutoStartRetry);
@@ -821,6 +824,8 @@ void InputManager::CreateInputActions()
                         return; // Release of an ignored press
                   }
                }
+               if (isPressed && !wasPressed && (action.GetActionId() == m_startActionId || action.GetActionId() == m_addCreditActionId[0]))
+                  PLOGI << "Button: " << action.GetLabel();
                CComVariant rgvar[1] = { CComVariant(0x10000 | static_cast<int>(action.GetActionId())) };
                DISPPARAMS dispparams = { rgvar, nullptr, 1, 0 };
                m_player->m_ptable->FireDispID(isPressed ? DISPID_GameEvents_KeyDown : DISPID_GameEvents_KeyUp, &dispparams);
@@ -1558,6 +1563,85 @@ void InputManager::PlayNudgeRumble(const Vertex2D& cabinetAcceleration)
    const float impact = clamp(acceleration / fullAcceleration, 0.1f, 1.f);
    PlayRumble(impact * m_rumbleNudge, impact * 0.5f * m_rumbleNudge, 80);
    m_nudgeRumbleCooldownMs = 200;
+}
+
+void InputManager::LoadFactorySettings(const FactorySettings::Menu menu)
+{
+   if (!m_buttonSequence.empty() || (menu != FactorySettings::Menu::Long && menu != FactorySettings::Menu::Short))
+      return;
+   constexpr uint32_t bootMs = 20000; // The machine must have finished its startup tests
+   constexpr uint32_t stepMs = 1200;
+   const unsigned int service = m_serviceActionId[0];
+   m_buttonSequence.push_back({ service, max(stepMs, bootMs - min(bootMs, m_playedMs)) });
+   if (menu == FactorySettings::Menu::Long)
+      m_buttonSequence.push_back({ service, stepMs });
+   for (int i = 0; i < (menu == FactorySettings::Menu::Long ? 3 : 1); i++)
+      m_buttonSequence.push_back({ m_leftFlipperActionId, stepMs });
+   if (menu == FactorySettings::Menu::Long)
+      m_buttonSequence.push_back({ m_rightFlipperActionId, stepMs });
+   m_buttonSequence.push_back({ m_startActionId, stepMs }); // Load the factory settings
+   m_buttonSequence.push_back({ m_startActionId, stepMs }); // In English
+   m_buttonSequence.push_back({ m_resetActionId, 3000 }); // Restart the machine
+   m_buttonSequenceIsFactorySettings = true;
+   m_buttonSequencePressed = false;
+   m_buttonSequenceMs = 0;
+   PLOGI << "Loading the factory settings of the machine: " << m_buttonSequence.size() << " buttons to press, the first one in " << m_buttonSequence.front().delayMs << " ms";
+}
+
+void InputManager::PressServiceButton()
+{
+   if (!m_buttonSequence.empty())
+      return;
+   m_buttonSequence.push_back({ m_serviceActionId[0], 300 });
+   m_buttonSequenceIsFactorySettings = false;
+   m_buttonSequencePressed = false;
+   m_buttonSequenceMs = 0;
+}
+
+void InputManager::SetButtonSequenceState(const unsigned int actionId, const bool pressed)
+{
+   auto slot = std::ranges::find_if(m_buttonSequenceSlots, [actionId](const auto& entry) { return entry.first == actionId; });
+   if (slot == m_buttonSequenceSlots.end())
+   {
+      m_buttonSequenceSlots.emplace_back(actionId, m_inputActions[actionId]->NewDirectStateSlot());
+      slot = std::prev(m_buttonSequenceSlots.end());
+   }
+   m_inputActions[actionId]->SetDirectState(slot->second, pressed);
+}
+
+void InputManager::UpdateButtonSequence()
+{
+   const uint32_t now = msec();
+   const uint32_t elapsed = m_buttonSequenceTimestamp == 0 ? 0 : min(now - m_buttonSequenceTimestamp, 100u);
+   m_buttonSequenceTimestamp = now;
+   // Presses would go to the menu while it is opened, and the machine does not run while the game is paused
+   if (!m_player->IsPlaying(false) || m_player->m_liveUI->IsInGameUIOpened())
+      return;
+   m_playedMs += elapsed;
+   if (m_buttonSequence.empty())
+      return;
+   m_buttonSequenceMs += elapsed;
+   const ButtonPress press = m_buttonSequence.front();
+   if (m_buttonSequenceIsFactorySettings)
+      m_buttonSequenceNotificationId = m_player->m_liveUI->PushNotification("Setting up the coins of this machine. Please do not press any button..."s, 500, m_buttonSequenceNotificationId);
+   if (!m_buttonSequencePressed)
+   {
+      if (m_buttonSequenceMs < press.delayMs)
+         return;
+      m_buttonSequencePressed = true;
+      m_buttonSequenceMs = 0;
+      PLOGI << "Automatic press: " << m_inputActions[press.actionId]->GetLabel();
+      SetButtonSequenceState(press.actionId, true);
+   }
+   else if (m_buttonSequenceMs >= 120)
+   {
+      m_buttonSequencePressed = false;
+      m_buttonSequenceMs = 0;
+      m_buttonSequence.erase(m_buttonSequence.begin());
+      SetButtonSequenceState(press.actionId, false);
+      if (m_buttonSequence.empty() && m_buttonSequenceIsFactorySettings)
+         m_player->m_liveUI->PushNotification("Done: coins should now be accepted, once the machine has restarted"s, 6000);
+   }
 }
 
 void InputManager::Autostart(const uint32_t initialDelayMs, const uint32_t retryDelayMs)

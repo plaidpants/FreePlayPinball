@@ -287,6 +287,8 @@ public:
 
    const Matrix3D &RecalculateMatrices();
 
+   bool m_vrBackglassPlaceholder = false; // Picture standing for the backglass in a VR table: hidden while a live backglass is drawn in its place (see Player)
+
    // Prepare simplified meshes for the detailed parts, to be called before RenderSetup
    static void PrepareSimplifiedMeshes(const vector<IEditable *> &parts);
    static std::atomic<bool> m_useSimplifiedMeshes; // Live switch

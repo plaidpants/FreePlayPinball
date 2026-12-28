@@ -5,6 +5,7 @@
 
 #include "core/TournamentFile.h"
 #include "core/VPApp.h"
+#include "input/FactorySettings.h"
 #include "renderer/Renderer.h"
 #include "renderer/VRDevice.h"
 #include "ui/live/LiveUI.h"
@@ -167,6 +168,24 @@ void HomePage::BuildPage()
       AddItem(std::make_unique<InGameUIItem>("Lighting"s, ""s, "settings/lighting"s));
 
    AddItem(std::make_unique<InGameUIItem>(isHeadset ? "Difficulty"s : "Generic Options"s, ""s, "table/general"s)); // The other generic options are in the lighting page
+
+   // Gottlieb System 3 machines only take coins once they have their factory settings
+   if (const FactorySettings::Menu menu = FactorySettings::Identify(lowerCase(m_player->m_ptable->m_script_text)).menu; menu == FactorySettings::Menu::Long || menu == FactorySettings::Menu::Short)
+      AddItem(std::make_unique<InGameUIItem>("Coins Not Accepted? Load Factory Settings"s,
+         "Select if coins do not give any credit: loads the factory settings of this machine from its service menu, which takes about 15 seconds.\nIts high scores may be lost"s,
+         [this, menu]()
+         {
+            m_player->m_liveUI->HideUI();
+            m_player->m_pininput.LoadFactorySettings(menu);
+         }));
+   else if (menu == FactorySettings::Menu::Unknown)
+      AddItem(std::make_unique<InGameUIItem>("Service Button"s,
+         "Select to press the service button of this machine. If coins do not give any credit: press it, go to 'Game Adjustments'\nwith the left flipper, press it again if needed, then press Start twice to load the factory settings"s,
+         [this]()
+         {
+            m_player->m_liveUI->HideUI();
+            m_player->m_pininput.PressServiceButton();
+         }));
 
    if (m_player->m_ptable->TournamentModePossible())
       AddItem(std::make_unique<InGameUIItem>("Generate Tournament File"s, ""s,

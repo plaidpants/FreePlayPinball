@@ -20,6 +20,8 @@ class NudgeHandler;
 };
 
 
+namespace FactorySettings { enum class Menu; }
+
 class InputManager final
    : public ButtonMapping::ButtonInputEventManager
    , public SensorMapping::AxisInputEventManager
@@ -62,6 +64,9 @@ public:
    // The action callback itself swallows key events while the in-game UI is open, so this goes straight to the table.
    void PulseCoinDoor();
    unsigned int GetResetActionId() const { return m_resetActionId; }
+   // Presses the buttons which load the factory settings from the service menu of the machine, once it has started (see FactorySettings)
+   void LoadFactorySettings(FactorySettings::Menu menu);
+   void PressServiceButton();
    unsigned int GetServiceActionId(int idx) const { assert(0 <= idx && idx < 8); return m_serviceActionId[idx]; }
    unsigned int GetVRControllerViewCenteringActionId() const { return m_vrControllerViewCenteringActionId; }
    unsigned int GetVRViewCenterActionId() const { return m_vrViewCenterActionId; }
@@ -322,6 +327,22 @@ private:
 
    vector<std::unique_ptr<InputHandler>> m_inputHandlers;
    class SDLInputHandler* m_sdlHandler = nullptr;
+
+   struct ButtonPress
+   {
+      unsigned int actionId;
+      uint32_t delayMs; // After the previous one
+   };
+   vector<ButtonPress> m_buttonSequence; // Presses left to do
+   vector<std::pair<unsigned int, int>> m_buttonSequenceSlots; // Direct state of each action used
+   uint32_t m_buttonSequenceMs = 0; // Time spent playing since the last press or release
+   uint32_t m_buttonSequenceTimestamp = 0;
+   uint32_t m_playedMs = 0; // Time spent playing since the table was started
+   bool m_buttonSequencePressed = false;
+   bool m_buttonSequenceIsFactorySettings = false;
+   unsigned int m_buttonSequenceNotificationId = 0;
+   void UpdateButtonSequence();
+   void SetButtonSequenceState(unsigned int actionId, bool pressed);
 
    void Autostart(const uint32_t initialDelayMs, const uint32_t retryDelayMs);
    uint32_t m_autoStartTimestamp = 0;
