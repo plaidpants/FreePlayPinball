@@ -41,4 +41,8 @@ public:
 
    // Simplify the parts of a group, with a maximum error given in world units. Can be called in parallel for different groups
    static void SimplifyGroup(const std::vector<Part*>& group, const float maxError);
+
+   // For collisions: merges the vertices at the same position (meshes exported with flat shading have 3 for each triangle, each one being a collision
+   // object as well as each edge), then simplifies the parts whose triangles are tiny compared to a ball. 'positions' are in world units, 3 for each vertex.
+   static void PrepareCollision(std::vector<float>& positions, std::vector<unsigned int>& indices);
 };

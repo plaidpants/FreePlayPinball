@@ -191,3 +191,42 @@ void MeshSimplifier::SimplifyGroup(const std::vector<Part*>& group, const float 
       part.newVertices.resize(meshopt_optimizeVertexFetch(part.newVertices.data(), part.newIndices.data(), count, corners[p].data(), vertexCount, sizeof(Vertex)));
    }
 }
+
+void MeshSimplifier::PrepareCollision(std::vector<float>& positions, std::vector<unsigned int>& indices)
+{
+   indices.resize(indices.size() / 3 * 3);
+   if (indices.empty())
+      return;
+   constexpr size_t stride = 3 * sizeof(float);
+   const auto compact = [&]()
+   {
+      std::vector<unsigned int> remap(positions.size() / 3);
+      const size_t count = meshopt_generateVertexRemap(remap.data(), indices.data(), indices.size(), positions.data(), remap.size(), stride); // Also removes unused vertices
+      meshopt_remapIndexBuffer(indices.data(), indices.data(), indices.size(), remap.data());
+      std::vector<float> merged(count * 3);
+      meshopt_remapVertexBuffer(merged.data(), positions.data(), remap.size(), stride, remap.data());
+      positions = std::move(merged);
+   };
+   compact();
+
+   constexpr size_t minTriangles = 1500;
+   constexpr double smallEdge = 8.; // 4 mm, a ball being 27 mm wide
+   constexpr float maxError = 0.15f; // 0.08 mm
+   if (indices.size() < minTriangles * 3)
+      return;
+   double sum = 0.;
+   for (size_t i = 0; i < indices.size(); i++)
+   {
+      const float *const a = &positions[indices[i] * 3], *const b = &positions[indices[i % 3 == 2 ? i - 2 : i + 1] * 3];
+      sum += std::sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]));
+   }
+   if (!(sum < smallEdge * static_cast<double>(indices.size())))
+      return;
+   std::vector<unsigned int> simplified(indices.size());
+   const size_t count = meshopt_simplify(simplified.data(), indices.data(), indices.size(), positions.data(), positions.size() / 3, stride, 0, maxError, meshopt_SimplifyErrorAbsolute, nullptr);
+   if (count == 0)
+      return;
+   simplified.resize(count);
+   indices = std::move(simplified);
+   compact();
+}

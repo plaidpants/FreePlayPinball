@@ -2,6 +2,7 @@
 
 #include "core/stdafx.h"
 #include "core/VRRoomScript.h"
+#include "utils/ProcessMemory.h"
 #include "core/VRBackglassPanel.h"
 #include "core/VRSideDisplay.h"
 #include "input/FactorySettings.h"
@@ -1378,6 +1379,8 @@ Player::Player(PinTable *const table, const PlayMode playMode)
    }
 #endif
 
+   if (g_isMobile)
+      PLOGI << ProcessMemory::Describe();
    PLOGI << "Startup done"; // For profiling
 
 #ifdef __LIBVPINBALL__
@@ -1674,6 +1677,8 @@ Player::~Player()
 
    SDL_ShowCursor();
    PLOGI << "Player closed.";
+   if (g_isMobile)
+      PLOGI << ProcessMemory::Describe();
 
 #ifdef __LIBVPINBALL__
    VPinballLib::VPinballLib::SendEvent(VPINBALL_EVENT_PLAYER_CLOSED, nullptr);

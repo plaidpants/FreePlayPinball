@@ -277,18 +277,37 @@ void Primitive::PhysicSetup(PhysicsEngine* physics, const bool isUI)
    {
       ankerl::unordered_dense::set<std::pair<unsigned, unsigned>> addedEdges;
 
-      // add collision triangles and edges
-      for (size_t i = 0; i < m_mesh.NumIndices(); i += 3)
+      // On standalone headsets, detailed meshes (screws, posts,...) take too much time when the ball is next to them
+      vector<Vertex3Ds> mergedVertices;
+      vector<unsigned int> mergedIndices;
+      const bool merge = g_isMobile && !isUI && m_mesh.NumIndices() >= 300;
+      if (merge)
       {
-         const unsigned int i0 = m_mesh.m_indices[i];
-         const unsigned int i1 = m_mesh.m_indices[i + 1];
-         const unsigned int i2 = m_mesh.m_indices[i + 2];
+         vector<float> positions;
+         positions.reserve(m_vertices.size() * 3);
+         for (const Vertex3Ds& v : m_vertices)
+            positions.insert(positions.end(), { v.x, v.y, v.z });
+         mergedIndices = m_mesh.m_indices;
+         MeshSimplifier::PrepareCollision(positions, mergedIndices);
+         mergedVertices.reserve(positions.size() / 3);
+         for (size_t i = 0; i < positions.size(); i += 3)
+            mergedVertices.emplace_back(positions[i], positions[i + 1], positions[i + 2]);
+      }
+      const vector<Vertex3Ds>& vertices = merge ? mergedVertices : m_vertices;
+      const vector<unsigned int>& indices = merge ? mergedIndices : m_mesh.m_indices;
+
+      // add collision triangles and edges
+      for (size_t i = 0; i < indices.size(); i += 3)
+      {
+         const unsigned int i0 = indices[i];
+         const unsigned int i1 = indices[i + 1];
+         const unsigned int i2 = indices[i + 2];
 
          Vertex3Ds rgv3D[3];
          // NB: HitTriangle wants CCW vertices, but for rendering we have them in CW order
-         rgv3D[0] = m_vertices[i0];
-         rgv3D[1] = m_vertices[i2];
-         rgv3D[2] = m_vertices[i1];
+         rgv3D[0] = vertices[i0];
+         rgv3D[1] = vertices[i2];
+         rgv3D[2] = vertices[i1];
          HitTriangle* ht = new HitTriangle(this, rgv3D);
          if (ht->IsDegenerate())
             delete ht;
@@ -302,8 +321,8 @@ void Primitive::PhysicSetup(PhysicsEngine* physics, const bool isUI)
 
       // add collision vertices
       if (!isUI)
-         for (size_t i = 0; i < m_mesh.NumVertices(); ++i)
-            SetupHitObject(physics, new HitPoint(this, m_vertices[i]), isUI);
+         for (const Vertex3Ds& v : vertices)
+            SetupHitObject(physics, new HitPoint(this, v), isUI);
    }
 }
 
