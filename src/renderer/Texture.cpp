@@ -25,6 +25,8 @@ static uint64_t NextLiveHash()
 #include "standalone/FreeImage.h"
 #endif
 
+#include "utils/LargeAlloc.h"
+
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_JPEG // only use the SSE2-JPG path from stbi, as all others are not faster than FreeImage //!! can remove stbi again if at some point FreeImage incorporates libjpeg-turbo or something similar
 #define STBI_NO_STDIO
@@ -66,19 +68,19 @@ BaseTexture::BaseTexture(const unsigned int w, const unsigned int h, const Forma
    , m_width(w)
    , m_height(h)
    , m_liveHash(NextLiveHash())
-   , m_data(reinterpret_cast<uint8_t*>(SDL_aligned_alloc(16, w * h * GetPixelSize(format))))
+   , m_data(reinterpret_cast<uint8_t*>(LargeAlloc::Alloc(static_cast<size_t>(w) * h * GetPixelSize(format))))
 {
 }
 
 BaseTexture::~BaseTexture()
 {
-   SDL_aligned_free(m_data);
+   LargeAlloc::Free(m_data);
 }
 
 void BaseTexture::ReleaseData() const
 {
    assert(m_astc && !m_isOpaqueDirty);
-   SDL_aligned_free(m_data);
+   LargeAlloc::Free(m_data);
    m_data = nullptr;
 }
 

@@ -496,6 +496,13 @@ Player::Player(PinTable *const table, const PlayMode playMode)
             sideFlashers.push_back(flasher);
             continue;
          }
+         // Displays floating over the playfield, which the script may move beside it: the standard one shows the same thing
+         if (!hasVRNames && flasher->m_d.m_renderMode == FlasherData::DMD && flasher->m_d.m_height > 100.f && 0.5f * (lo.y + hi.y) > 0.1f * m_ptable->m_bottom)
+         {
+            PLOGI << "Display '" << flasher->GetName() << "' floats over the playfield, for the desktop view: hidden in VR";
+            m_floatingDisplays.push_back(flasher);
+            continue;
+         }
          if (isDisplay && !(flasher->m_d.m_renderMode == FlasherData::EXT_RENDER && flasher->m_d.m_renderStyle == VPXWindowId::VPXWINDOW_Backglass))
             m_tableVRDisplays.push_back(flasher);
       }
@@ -1613,6 +1620,7 @@ Player::~Player()
    }
 
    m_vrBackglassPlaceholders.clear();
+   m_floatingDisplays.clear();
    m_tableVRDisplays.clear();
    m_tableVRSegments.clear();
    m_vrBackbox = VRBackbox();
@@ -2786,6 +2794,8 @@ void Player::PrepareFrame()
          PLOGI << "The table shows its own segment displays, hiding the standard one";
       }
    }
+   for (Flasher *const display : m_floatingDisplays)
+      display->m_d.m_isVisible = false;
    for (const auto &[primitive, flasher] : m_vrBackglassPlaceholders) // The script only knows the part it was made with
       flasher->m_d.m_isVisible = primitive->m_d.m_visible;
 

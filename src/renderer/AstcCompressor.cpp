@@ -3,6 +3,7 @@
 #include "core/stdafx.h"
 
 #include "AstcCompressor.h"
+#include "utils/LargeAlloc.h"
 
 #if defined(ENABLE_ASTC_TEXTURES)
 
@@ -43,7 +44,9 @@ unsigned int GetMipCount(const unsigned int width, const unsigned int height)
 }
 
 // Averages 2x2 pixels in linear space
-void Downsample(const vector<uint8_t>& src, const unsigned int sw, const unsigned int sh, vector<uint8_t>& dst, const unsigned int dw, const unsigned int dh, const bool isSRGB)
+using PixelBuffer = vector<uint8_t, LargeAlloc::Allocator<uint8_t>>;
+
+void Downsample(const PixelBuffer& src, const unsigned int sw, const unsigned int sh, PixelBuffer& dst, const unsigned int dw, const unsigned int dh, const bool isSRGB)
 {
    static const std::array<float, 256> toLinear = []()
    {
@@ -172,7 +175,7 @@ std::shared_ptr<AstcTexture> Compress(const uint8_t* const pixels, const unsigne
    texture->m_data.resize(GetSize(width, height, texture->m_mips));
 
    const size_t nPixels = static_cast<size_t>(width) * height;
-   vector<uint8_t> level(nPixels * 4), next;
+   PixelBuffer level(nPixels * 4), next;
    if (bytesPerPixel == 4)
       memcpy(level.data(), pixels, level.size());
    else
