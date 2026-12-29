@@ -340,6 +340,7 @@ private:
    uint32_t m_playedMs = 0; // Time spent playing since the table was started
    bool m_buttonSequencePressed = false;
    bool m_buttonSequenceIsFactorySettings = false;
+   bool m_buttonSequenceIsVolume = false; // Setting of the volume rather than of the coins
    unsigned int m_buttonSequenceNotificationId = 0;
    void UpdateButtonSequence();
    void SetButtonSequenceState(unsigned int actionId, bool pressed);

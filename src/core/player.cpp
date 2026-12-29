@@ -1289,11 +1289,11 @@ Player::Player(PinTable *const table, const PlayMode playMode)
 
       // Load the factory settings of the machines which need it when their ROM has no saved memory yet. Checked before the script starts the ROM
       if (g_isMobile)
-         if (const FactorySettings::Machine machine = FactorySettings::Identify(lowerCase(script)); machine.menu == FactorySettings::Menu::Long || machine.menu == FactorySettings::Menu::Short)
+         if (const FactorySettings::Machine machine = FactorySettings::Identify(lowerCase(script)); machine.isNeeded)
          {
             const std::filesystem::path nvram = m_ptable->m_filename.parent_path() / "pinmame" / "nvram" / (machine.rom + ".nv");
             const bool exists = !find_case_insensitive_file_path(nvram).empty();
-            PLOGI << "Machine '" << machine.rom << "' needs its factory settings to accept coins, saved memory: " << (exists ? "found" : "none");
+            PLOGI << "Machine '" << machine.rom << "' needs to be set up the first time, saved memory: " << (exists ? "found" : "none");
             if (!exists)
                m_pininput.LoadFactorySettings(machine.menu);
          }
@@ -3283,12 +3283,7 @@ void Player::ReplaceVRBackglassPlaceholders()
       if (part->GetItemType() == ItemTypeEnum::eItemFlasher)
       {
          Flasher *const flasher = static_cast<Flasher *>(part);
-         if (flasher->m_d.m_renderMode == FlasherData::FLASHER && StrCompareNoCase(flasher->m_d.m_szImageA, "backglassimage"s))
-         {
-            PLOGI << "VR backglass drawn on flasher '" << flasher->GetName() << '\'';
-            flasher->m_d.m_renderMode = FlasherData::EXT_RENDER;
-            flasher->m_d.m_renderStyle = VPXWindowId::VPXWINDOW_Backglass;
-         }
+         // The flashers with this image are left as they are: it is the real artwork (GoldenEye), only parts were replaced by the backglass
          hasLiveBackglass |= flasher->m_d.m_renderMode == FlasherData::EXT_RENDER && flasher->m_d.m_renderStyle == VPXWindowId::VPXWINDOW_Backglass;
       }
       else if (part->GetItemType() == ItemTypeEnum::eItemPrimitive && StrCompareNoCase(static_cast<Primitive *>(part)->m_d.m_szImage, "backglassimage"s))

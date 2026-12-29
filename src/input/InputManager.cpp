@@ -1567,22 +1567,36 @@ void InputManager::PlayNudgeRumble(const Vertex2D& cabinetAcceleration)
 
 void InputManager::LoadFactorySettings(const FactorySettings::Menu menu)
 {
-   if (!m_buttonSequence.empty() || (menu != FactorySettings::Menu::Long && menu != FactorySettings::Menu::Short))
+   if (!m_buttonSequence.empty() || (menu != FactorySettings::Menu::Long && menu != FactorySettings::Menu::Short && menu != FactorySettings::Menu::Volume))
       return;
    constexpr uint32_t bootMs = 20000; // The machine must have finished its startup tests
    constexpr uint32_t stepMs = 1200;
    const unsigned int service = m_serviceActionId[0];
-   m_buttonSequence.push_back({ service, max(stepMs, bootMs - min(bootMs, m_playedMs)) });
+   const uint32_t firstMs = max(stepMs, bootMs - min(bootMs, m_playedMs));
+   if (menu == FactorySettings::Menu::Volume)
+   {
+      // The red button opens the volume screen (and lowers it), then the green one raises it
+      m_buttonSequence.push_back({ m_serviceActionId[2], firstMs });
+      m_buttonSequence.push_back({ m_serviceActionId[1], 700 });
+      for (int i = 0; i < 23; i++)
+         m_buttonSequence.push_back({ m_serviceActionId[1], 180 });
+   }
+   else
+      m_buttonSequence.push_back({ service, firstMs });
    if (menu == FactorySettings::Menu::Long)
       m_buttonSequence.push_back({ service, stepMs });
-   for (int i = 0; i < (menu == FactorySettings::Menu::Long ? 3 : 1); i++)
+   for (int i = 0; i < (menu == FactorySettings::Menu::Long ? 3 : menu == FactorySettings::Menu::Short ? 1 : 0); i++)
       m_buttonSequence.push_back({ m_leftFlipperActionId, stepMs });
    if (menu == FactorySettings::Menu::Long)
       m_buttonSequence.push_back({ m_rightFlipperActionId, stepMs });
-   m_buttonSequence.push_back({ m_startActionId, stepMs }); // Load the factory settings
-   m_buttonSequence.push_back({ m_startActionId, stepMs }); // In English
-   m_buttonSequence.push_back({ m_resetActionId, 3000 }); // Restart the machine
+   if (menu != FactorySettings::Menu::Volume)
+   {
+      m_buttonSequence.push_back({ m_startActionId, stepMs }); // Load the factory settings
+      m_buttonSequence.push_back({ m_startActionId, stepMs }); // In English
+      m_buttonSequence.push_back({ m_resetActionId, 3000 }); // Restart the machine
+   }
    m_buttonSequenceIsFactorySettings = true;
+   m_buttonSequenceIsVolume = menu == FactorySettings::Menu::Volume;
    m_buttonSequencePressed = false;
    m_buttonSequenceMs = 0;
    PLOGI << "Loading the factory settings of the machine: " << m_buttonSequence.size() << " buttons to press, the first one in " << m_buttonSequence.front().delayMs << " ms";
@@ -1623,7 +1637,7 @@ void InputManager::UpdateButtonSequence()
    m_buttonSequenceMs += elapsed;
    const ButtonPress press = m_buttonSequence.front();
    if (m_buttonSequenceIsFactorySettings)
-      m_buttonSequenceNotificationId = m_player->m_liveUI->PushNotification("Setting up the coins of this machine. Please do not press any button..."s, 500, m_buttonSequenceNotificationId);
+      m_buttonSequenceNotificationId = m_player->m_liveUI->PushNotification(m_buttonSequenceIsVolume ? "Turning up the volume of this machine..."s : "Setting up the coins of this machine. Please do not press any button..."s, 500, m_buttonSequenceNotificationId);
    if (!m_buttonSequencePressed)
    {
       if (m_buttonSequenceMs < press.delayMs)
@@ -1640,7 +1654,7 @@ void InputManager::UpdateButtonSequence()
       m_buttonSequence.erase(m_buttonSequence.begin());
       SetButtonSequenceState(press.actionId, false);
       if (m_buttonSequence.empty() && m_buttonSequenceIsFactorySettings)
-         m_player->m_liveUI->PushNotification("Done: coins should now be accepted, once the machine has restarted"s, 6000);
+         m_player->m_liveUI->PushNotification(m_buttonSequenceIsVolume ? "Done: the machine should now have music and voices"s : "Done: coins should now be accepted, once the machine has restarted"s, 6000);
    }
 }
 

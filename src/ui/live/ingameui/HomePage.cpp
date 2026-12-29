@@ -178,6 +178,14 @@ void HomePage::BuildPage()
             m_player->m_liveUI->HideUI();
             m_player->m_pininput.LoadFactorySettings(menu);
          }));
+   else if (menu == FactorySettings::Menu::Volume)
+      AddItem(std::make_unique<InGameUIItem>("No Music or Voices? Turn Up the Machine"s,
+         "Select if you only hear the ball and the flippers: this machine has its own volume, which is 0 the first time.\nPresses the volume buttons of its coin door, which takes about 10 seconds"s,
+         [this, menu]()
+         {
+            m_player->m_liveUI->HideUI();
+            m_player->m_pininput.LoadFactorySettings(menu);
+         }));
    else if (menu == FactorySettings::Menu::Unknown)
       AddItem(std::make_unique<InGameUIItem>("Service Button"s,
          "Select to press the service button of this machine. If coins do not give any credit: press it, go to 'Game Adjustments'\nwith the left flipper, press it again if needed, then press Start twice to load the factory settings"s,
