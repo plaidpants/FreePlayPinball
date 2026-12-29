@@ -2,14 +2,34 @@
 
 This is a **beta**, only tested on a Quest 3S. Quest 3 and PICO headsets are not tested yet: reports are welcome.
 
-## New in 0.2-beta
+## New in 0.3-beta
 
-- Smoother play: finding what a ball touches is much faster on tables with detailed 3D parts, which could stutter (The Simpsons Pinball Party for instance), and sounds no longer use more and more threads
-- Text fields of the menu: the keyboard now shows when renaming a table, point and click to place the cursor, and keys to move it
-- Table names are sorted without regard to upper or lower case
-- **Experimental:** guided setup for X-Arcade controllers with the Arcade2TV-XR adapter (*VR Settings*). It is not tested yet with the real device: reports are welcome
+**Mixed reality**
 
-This version updates 0.1-beta and keeps its tables and settings.
+- Move, turn and resize the table with the grip buttons (*Move Table* in the menu). It snaps to its real size and to the floor
+- *Place on the Floor* stands the table level on the real floor
+- *Real Objects in Front*: your hands and furniture can hide the table. Off by default, the headset asks for the permission to scan the room when you turn it on
+- The glow of the lamps now blends with the real room
+
+**Tables**
+
+- Sharper playfields. The first start of each table takes longer, once
+- More tables which were not made for VR get a backglass, a cabinet and their score display at the right place
+- Gottlieb System 3 tables (Street Fighter II for instance) did not accept coins: use *Load Factory Settings* in the menu of the table. It is automatic for the ones which are known to need it, when they are new
+- GoldenEye had no music nor voices: use *Turn Up the Machine* in the menu of the table, also automatic when the table is new
+
+**Smoother play**
+
+- Much shorter pauses, about every 20 seconds, on large tables and after playing many tables
+- Less stutter when the ball is next to very detailed parts
+- Refractions are turned off on tables which are too heavy for the headset
+
+**Settings**
+
+- New *Lighting* page. The time of day can follow the sun of your time zone
+- A single setting for the backglass, and settings without any effect on a headset are hidden
+
+This version updates 0.1-beta and 0.2-beta, and keeps your tables and settings.
 
 ## Install
 
@@ -27,6 +47,8 @@ It is installed next to other versions of Visual Pinball and does not share thei
 
 - Large or very detailed tables can run below the refresh rate of the headset: the resolution is lowered automatically to compensate
 - Some table scripts do not work in the standalone version of Visual Pinball
+- Fish Tales by VPW: use version 1.1.1 or later of the table, the balls get stuck in the reel with version 1.1
+- After opening many new tables in a row, short pauses may come back: restart the app
 - Backglasses rebuilt from the desktop picture of a table do not always look right
 - If lights are too bright, lower *Bloom Strength* and *Maximum Light* in the graphic settings
 

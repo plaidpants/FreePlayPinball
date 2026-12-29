@@ -19,7 +19,7 @@ It is based on the [VR port by Sgt.Bilko](https://github.com/SgtBilko76/VPinball
 - Backglass rebuilt from the desktop picture of tables not designed for VR, in a standard cabinet
 - Tables can be brightened with a room light, or toned down with the bloom and maximum light settings
 - Volume levelled between tables
-- Mixed reality (passthrough), VR room switching, adjustable table position, angle, size and distance
+- Mixed reality (passthrough): place the table on the real floor by hand, at its real size, with real objects in front of it. VR room switching
 - Standard score displays for tables without their own 3D display
 - **Table downloader**: pick tables from a link you provide (an Internet Archive item or your own list of files), what each table needs is installed with it. No link is included: only use tables and ROMs you have the right to use
 - **X-Arcade Arcade2TV-XR** (experimental): plug its dongle in the headset, in pinball mode (purple light), then follow the instructions which place the table on the real controls
