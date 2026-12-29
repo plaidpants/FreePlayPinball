@@ -276,6 +276,7 @@ object VPinballManager : KoinComponent {
         val viewModel = mainActivity?.viewModel ?: return false
 
         return withContext(Dispatchers.IO) {
+            TableManager.getInstance().repairRom(table, onProgress)
             val tablePath = TableManager.getInstance().stageTable(table) { progress, status -> onProgress?.invoke(progress, status) }
 
             if (tablePath == null) {

@@ -122,12 +122,14 @@ void Controller::SetGameName(const string& name)
 {
    m_szGameName = name;
    m_szRomName.clear();
+   m_szParentName.clear();
    PINMAME_STATUS status = PinmameGetGame(
       name.c_str(),
       [](PinmameGame* pPinmameGame, void* const pUserData)
       {
          Controller* me = static_cast<Controller*>(pUserData);
          me->m_szRomName = pPinmameGame->name;
+         me->m_szParentName = pPinmameGame->clone_of ? pPinmameGame->clone_of : "";
          LOGI(std::format("Game found: name={}, description={}, manufacturer={}, year={}", pPinmameGame->name, pPinmameGame->description, pPinmameGame->manufacturer, pPinmameGame->year));
       },
       this);
@@ -252,7 +254,20 @@ void Controller::Run(long hParentWnd, int nMinVersion)
       m_msgApi->BroadcastMsg(m_endpointId, getVpxApiId, &vpxApi);
       m_msgApi->ReleaseMsgID(getVpxApiId);
       if (vpxApi)
-         vpxApi->PushNotification(("Failed to start emulation of rom '"s + m_szRomName + '\'').c_str(), 10000);
+      {
+         string message = "This table can not start: files of its ROM are missing.\nIt needs " + m_szRomName + ".zip";
+         if (!m_szParentName.empty())
+            message += " and probably also " + m_szParentName + ".zip";
+         #ifdef __ANDROID__
+         if (!m_szParentName.empty())
+         {
+            // Read by the application, which gets the missing file the next time (see TableManager.repairRom)
+            std::ofstream((std::filesystem::path(m_vpmPath) / "rom_incomplete.txt").string()) << m_szRomName;
+            message += ".\nIf you gave a download link, start the table again to get the missing file";
+         }
+         #endif
+         vpxApi->PushNotification(message.c_str(), 20000);
+      }
    }
    if (status == PINMAME_STATUS_GAME_ALREADY_RUNNING)
    {

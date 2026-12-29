@@ -21,6 +21,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.vpinball.app.RomParents
 import org.vpinball.app.TableManager
 import org.vpinball.app.VPinballManager
 import org.vpinball.app.jni.VPinballLogLevel
@@ -114,6 +115,7 @@ object TableDownloadQueue {
     fun initialize(context: Context) {
         this.context = context.applicationContext
         TableSource.initialize(this.context)
+        RomParents.initialize(this.context)
         _source.value = TableSource.current
     }
 
@@ -267,6 +269,12 @@ object TableDownloadQueue {
                     val rom = File(work, romPath.substringAfterLast('/'))
                     downloader.download(urlFor(romPath), rom, 0)
                     extras["pinmame/roms/${rom.name}"] = rom
+                    for (parent in RomParents.of(romName)) {
+                        val parentPath = roms[parent] ?: continue
+                        val zip = File(work, parentPath.substringAfterLast('/'))
+                        runCatching { downloader.download(urlFor(parentPath), zip, 0) }.onSuccess { extras["pinmame/roms/${zip.name}"] = zip }
+                        currentCoroutineContext().ensureActive()
+                    }
                     nvrams[romName.lowercase()]?.let { nvPath ->
                         val nv = File(work, nvPath.substringAfterLast('/'))
                         runCatching { downloader.download(urlFor(nvPath), nv, 0) }.onSuccess { extras["pinmame/nvram/${nv.name}"] = nv }

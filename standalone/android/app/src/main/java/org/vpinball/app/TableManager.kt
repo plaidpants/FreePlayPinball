@@ -348,6 +348,7 @@ class TableManager(private val context: Context) {
                 }
                 VPinballManager.log(VPinballLogLevel.INFO, "ROM: ${table.name} uses local ROM $rom (${local.absolutePath}), no download")
                 withContext(Dispatchers.Main) { onProgress(95, "Using local ROM $rom") }
+                fetchRomParents(tableDir, rom)
                 fetchNvramIfMissing(tableDir, rom)
                 return
             }
@@ -367,12 +368,56 @@ class TableManager(private val context: Context) {
             withContext(Dispatchers.Main) { onProgress(80, "Downloading ROM $romName...") }
             RomFetcher.download(romPath, File(tableDir, "pinmame/roms/${File(romPath).name}"))
             VPinballManager.log(VPinballLogLevel.INFO, "ROM: ${table.name} downloaded ROM $romName from the collection")
+            fetchRomParents(tableDir, romName)
             fetchNvramIfMissing(tableDir, romName)
             withContext(Dispatchers.Main) { onProgress(95, "ROM $romName attached") }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             VPinballManager.log(VPinballLogLevel.WARN, "ROM: fetch for ${table.name} failed: ${e.message}")
+        }
+    }
+
+    /** Adds the .zip files which hold the files shared with other versions of the machine (see RomParents), when they can be found. */
+    private suspend fun fetchRomParents(tableDir: File, rom: String) {
+        for (parent in RomParents.of(rom)) {
+            try {
+                val local = findLocalRom(tableDir, parent)
+                if (local != null) {
+                    val target = File(tableDir, "pinmame/roms/${local.name}")
+                    if (!target.exists()) {
+                        target.parentFile?.mkdirs()
+                        local.copyTo(target)
+                    }
+                    continue
+                }
+                if (TableSource.current == null) continue
+                RomFetcher.loadCollection()
+                val path = RomFetcher.romPath(parent) ?: continue
+                val target = File(tableDir, "pinmame/roms/${File(path).name}")
+                val partial = File(tableDir, "pinmame/${File(path).name}.part")
+                RomFetcher.download(path, partial)
+                if (!partial.renameTo(target)) partial.delete()
+                VPinballManager.log(VPinballLogLevel.INFO, "ROM: $parent added, $rom may need it")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                VPinballManager.log(VPinballLogLevel.WARN, "ROM: $parent, which $rom may need, could not be added: ${e.message}")
+            }
+        }
+    }
+
+    /** The last time, the ROM of this table did not start because files were missing (see Controller::Run of the PinMAME plugin): look for them. */
+    suspend fun repairRom(table: Table, onProgress: ((Int, String) -> Unit)? = null) {
+        if (requiresStaging) return
+        withContext(Dispatchers.IO) {
+            val tableDir = File(buildPath(table.path)).parentFile ?: return@withContext
+            val marker = File(tableDir, "pinmame/rom_incomplete.txt")
+            if (!marker.exists()) return@withContext
+            val rom = marker.readText().trim()
+            marker.delete() // Written again if it still does not start
+            withContext(Dispatchers.Main) { onProgress?.invoke(0, "Looking for the missing files of the ROM...") }
+            fetchRomParents(tableDir, rom)
         }
     }
 

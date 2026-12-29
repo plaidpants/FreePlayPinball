@@ -357,6 +357,7 @@ public:
    bool m_vrBackboxHasDisplay = true; // The machine has a display under the glass
    COLORREF m_vrCabinetColor = RGB(10, 10, 10); // Of the standard cabinet
    void UpdateVRBackbox();
+   Texture *FindDesktopPicture() const;
    void BuildDesktopBackdropBackglass();
    float m_vrBackglassAspect = static_cast<float>(4. / 3.); // Width / height of the standard VR backglass
    BackdropComposer::Layout m_vrBackdropLayout; // How the desktop backdrop is laid out on the backglass

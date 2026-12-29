@@ -162,6 +162,7 @@ public:
 
 private:
    string m_vpmPath;
+   string m_szParentName; // ROM set which holds the files shared with the one of the game, if any
    std::filesystem::path m_memmapPath;
    string m_szGameName; // Requested game name (may be an alias registered through alias.txt)
    string m_szRomName; // Resolved driver name

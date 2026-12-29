@@ -5,6 +5,11 @@
 #include "utils/ProcessMemory.h"
 #include "core/VRBackglassPanel.h"
 #include "core/VRSideDisplay.h"
+#include "core/VRBackglassPicture.h"
+#include "parts/surface.h"
+#include "parts/ramp.h"
+#include "parts/decal.h"
+#include "parts/flipper.h"
 #include "input/FactorySettings.h"
 
 #include <iomanip>
@@ -678,7 +683,7 @@ Player::Player(PinTable *const table, const PlayMode playMode)
          const bool hasReels = m_ptable->GetEMReelsEnabled()
             && std::ranges::any_of(m_ptable->GetParts(), [](const IEditable *part) { return part->GetItemType() == ItemTypeEnum::eItemDispReel; });
          m_vrTableHasBackglass = !backglassFlashers.empty() || !m_vrBackglassPlaceholders.empty();
-         m_vrDesktopBackdropBackglass = backglassFlashers.empty() && (hasReels || m_ptable->GetImage(m_ptable->m_BG_image[BG_DESKTOP]) != nullptr);
+         m_vrDesktopBackdropBackglass = backglassFlashers.empty() && (hasReels || FindDesktopPicture() != nullptr);
          if (m_vrDesktopBackdropBackglass)
          {
             PLOGI << "Table not designed for VR, showing its desktop backdrop on the VR backglass";
@@ -3095,6 +3100,70 @@ void Player::OnAuxRendererChanged(const unsigned int msgId, void* userData, void
          { "VPX.DesktopBackdrop", "Desktop Backdrop", "Desktop backdrop image and EM reels of tables not designed for VR", me, RenderDesktopBackdrop });
 }
 
+// Picture of the desktop view of the table. Some tables name an image which they do not have (Flintstones), then use the one of another view, or an
+// image which looks like it.
+Texture *Player::FindDesktopPicture() const
+{
+   for (const int view : { BG_DESKTOP, BG_FSS, BG_FULLSCREEN })
+      if (Texture *const image = m_ptable->GetImage(m_ptable->m_BG_image[view]); image != nullptr)
+         return image;
+
+   ankerl::unordered_dense::set<string> used;
+   const auto use = [&used](const string &name) { used.insert(lowerCase(name)); };
+   for (const string &name : { m_ptable->m_image, m_ptable->m_envImage, m_ptable->m_ballImage, m_ptable->m_ballImageDecal, m_ptable->m_imageColorGrade })
+      use(name);
+   for (IEditable *const part : m_ptable->GetParts())
+      switch (part->GetItemType())
+      {
+      case ItemTypeEnum::eItemPrimitive:
+         use(static_cast<Primitive *>(part)->m_d.m_szImage);
+         use(static_cast<Primitive *>(part)->m_d.m_szNormalMap);
+         break;
+      case ItemTypeEnum::eItemSurface:
+         use(static_cast<Surface *>(part)->m_d.m_szImage);
+         use(static_cast<Surface *>(part)->m_d.m_szSideImage);
+         break;
+      case ItemTypeEnum::eItemFlasher:
+         use(static_cast<Flasher *>(part)->m_d.m_szImageA);
+         use(static_cast<Flasher *>(part)->m_d.m_szImageB);
+         break;
+      case ItemTypeEnum::eItemRamp: use(static_cast<Ramp *>(part)->m_d.m_szImage); break;
+      case ItemTypeEnum::eItemDecal: use(static_cast<Decal *>(part)->m_d.m_szImage); break;
+      case ItemTypeEnum::eItemLight: use(static_cast<Light *>(part)->m_d.m_szImage); break;
+      case ItemTypeEnum::eItemFlipper: use(static_cast<Flipper *>(part)->m_d.m_szImage); break;
+      case ItemTypeEnum::eItemDispReel: use(static_cast<DispReel *>(part)->m_d.m_szImage); break;
+      default: break;
+      }
+   const string script = lowerCase(m_ptable->m_script_text);
+
+   Texture *best = nullptr;
+   int bestScore = 0;
+   size_t bestSize = 0;
+   string wideImages;
+   for (Texture *const image : m_ptable->GetImageList())
+   {
+      const string name = lowerCase(image->m_name);
+      const bool isUsed = used.contains(name) || script.find('"' + name + '"') != string::npos;
+      const int score = VRBackglassPicture::Score(name, static_cast<int>(image->m_width), static_cast<int>(image->m_height), isUsed);
+      const size_t size = static_cast<size_t>(image->m_width) * image->m_height;
+      if (image->m_width > image->m_height && image->m_width >= 640 && wideImages.length() < 2000)
+         wideImages += std::format(" '{}' {}x{}{}", image->m_name, image->m_width, image->m_height, isUsed ? " used" : "");
+      if (score == 0 || score < bestScore || (score == bestScore && size <= bestSize))
+         continue;
+      if (score == 1) // Transparent images are parts of something else
+      {
+         const std::shared_ptr<const BaseTexture> bitmap = BaseTexture::CreateFromData(image->GetFileRaw(), image->GetFileSize());
+         if (bitmap == nullptr || !bitmap->IsOpaque())
+            continue;
+      }
+      best = image;
+      bestScore = score;
+      bestSize = size;
+   }
+   PLOGI << "VR backglass: the table has no backdrop, " << (best ? "using image '" + best->m_name + '\'' : "and nothing which looks like it"s) << ". Wide images:" << wideImages;
+   return best;
+}
+
 // Rebuild the backglass picture from the images of the table, once (see BackdropComposer). A full backglass picture of the table is used when there
 // is one, otherwise the desktop backdrop, which must be cleaned up since it is a screen overlay leaving room for the playfield view.
 void Player::BuildDesktopBackdropBackglass()
@@ -3138,7 +3207,7 @@ void Player::BuildDesktopBackdropBackglass()
             #endif
          }
 
-   Texture *const backdrop = m_ptable->GetImage(m_ptable->m_BG_image[BG_DESKTOP]);
+   Texture *const backdrop = windows.empty() ? FindDesktopPicture() : m_ptable->GetImage(m_ptable->m_BG_image[BG_DESKTOP]); // Reels only fit their own backdrop
    std::shared_ptr<const BaseTexture> source;
    string sourceName;
    if (windows.empty())

@@ -283,7 +283,10 @@ void InGameUIPage::AdjustItem(float direction, bool isInitialPress)
 
    case InGameUIItem::Type::Navigation: m_player->m_liveUI->m_inGameUI.Navigate(item->m_path); break;
 
-   case InGameUIItem::Type::Runnable: item->m_runnable(); break;
+   case InGameUIItem::Type::Runnable:
+      if (isInitialPress) // Not again and again while the button is held (Restart Sound was done hundreds of times)
+         item->m_runnable();
+      break;
 
    case InGameUIItem::Type::ResetToDefaults: // Defaults (allow continuously applying as defaults may be dynamic, for example for VR, headtracking, dynamic room exposure,...)
       ResetToDefaults();
