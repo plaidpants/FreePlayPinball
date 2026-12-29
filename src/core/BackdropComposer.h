@@ -492,9 +492,6 @@ inline Layout Analyze(const Image& img)
    {
       const Image wall { img.data, img.width, floor * k, img.bpp };
       layout = AnalyzeArt(wall, img.height);
-      // The same picture on both sides is a whole backglass, which is never wider than this: it was stretched to fill the desktop
-      if (layout.overlap && std::abs(layout.shiftX) < 0.05f * static_cast<float>(layout.leftW))
-         layout.aspect = std::min(layout.aspect, 1.5f);
       if (!layout.overlap || layout.score < 0.8f)
       {
          // Not the backglass standing on a floor, but the decor of a room: its overall look is what matters here too
@@ -519,6 +516,9 @@ inline Layout Analyze(const Image& img)
             *border = std::move(rows);
          }
       }
+      // The same picture on both sides is a whole backglass, which is never wider than this: it was stretched to fill the desktop
+      if (layout.overlap && std::abs(layout.shiftX) < 0.05f * static_cast<float>(layout.leftW))
+         layout.aspect = std::min(layout.aspect, 1.5f);
    }
    layout.isRoom = true;
    layout.width = img.width;
