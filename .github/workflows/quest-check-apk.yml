@@ -1,0 +1,48 @@
+name: Check a test APK
+# Compares two test builds file by file, and scans them with ClamAV. Changes nothing: read-only access
+on:
+  workflow_dispatch:
+    inputs:
+      old_artifact: { description: Artifact id of a known build, required: true }
+      new_artifact: { description: Artifact id of the build to check, required: true }
+permissions:
+  actions: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      OLD: ${{ inputs.old_artifact }}
+      NEW: ${{ inputs.new_artifact }}
+    steps:
+      - name: Download
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$OLD/zip" > old.apk
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$NEW/zip" > new.apk
+          sha256sum old.apk new.apk
+      - name: Compare
+        run: |
+          python3 -I - <<'PY'
+          import zipfile, hashlib, io
+          def load(p):
+              z = zipfile.ZipFile(p)
+              n = z.namelist()
+              if len(n) == 1 and n[0].endswith('.apk'):
+                  data = z.read(n[0]); open(p, 'wb').write(data); z = zipfile.ZipFile(io.BytesIO(data))
+              return {i.filename: (hashlib.sha256(z.read(i)).hexdigest(), i.file_size) for i in z.infolist()}
+          a, b = load('old.apk'), load('new.apk')
+          print('CHECK files', len(a), len(b), 'added', sorted(set(b) - set(a)), 'removed', sorted(set(a) - set(b)))
+          for k in sorted(a):
+              if k in b and a[k] != b[k]:
+                  print('CHECK changed', k, a[k][1], '->', b[k][1])
+          for k in sorted(b):
+              if k.endswith(('.so', '.dex', '.jar', '.apk', '.exe', '.dll', '.sh')):
+                  print('CHECK code', k, b[k][1], 'same' if a.get(k) == b[k] else 'CHANGED')
+          PY
+      - name: Scan
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq clamav >/dev/null
+          sudo systemctl stop clamav-freshclam || true
+          sudo freshclam --quiet || true
+          mkdir x && cd x && unzip -q ../new.apk && cd ..
+          clamscan --max-filesize=500M --max-scansize=1000M -r new.apk x | sed 's/^/SCAN /' | grep -vE ': (OK|Empty file)$' || true
