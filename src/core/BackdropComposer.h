@@ -205,7 +205,8 @@ inline int FindFloor(const Image& img)
       {
          const uint8_t* const p = img.At(x, y);
          const int r = p[0], g = p[1], b = p[2];
-         if (std::max({ r, g, b }) <= 12 || (img.bpp == 4 && p[3] <= 24)) // Band left empty for the playfield
+         const int hi = std::max({ r, g, b }), lo = std::min({ r, g, b });
+         if (hi <= 12 || (hi <= 40 && hi - lo <= 5) || (img.bpp == 4 && p[3] <= 24)) // Band left empty for the playfield, or box behind the display
          {
             nEmpty++;
             continue;
@@ -491,6 +492,9 @@ inline Layout Analyze(const Image& img)
    {
       const Image wall { img.data, img.width, floor * k, img.bpp };
       layout = AnalyzeArt(wall, img.height);
+      // The same picture on both sides is a whole backglass, which is never wider than this: it was stretched to fill the desktop
+      if (layout.overlap && std::abs(layout.shiftX) < 0.05f * static_cast<float>(layout.leftW))
+         layout.aspect = std::min(layout.aspect, 1.5f);
       if (!layout.overlap || layout.score < 0.8f)
       {
          // Not the backglass standing on a floor, but the decor of a room: its overall look is what matters here too
