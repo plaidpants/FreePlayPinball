@@ -361,6 +361,11 @@ public:
    void BuildDesktopBackdropBackglass();
    float m_vrBackglassAspect = static_cast<float>(4. / 3.); // Width / height of the standard VR backglass
    BackdropComposer::Layout m_vrBackdropLayout; // How the desktop backdrop is laid out on the backglass
+   void LoadUserBackglass();
+   void SetVRCabinetColor(const BaseTexture &picture);
+   static int MSGPIAPI RenderUserBackglass(VPXRenderContext2D *ctx, void *context);
+   std::shared_ptr<BaseTexture> m_vrUserBackglass; // Picture chosen by the user for this table
+   bool m_vrHasUserB2S = false; // Same with a directb2s file
    std::shared_ptr<BaseTexture> m_vrBackdropPicture; // Backglass picture rebuilt from the table images
    Flasher *m_implicitVRDMD = nullptr; // Standard VR DMD for tables without their own 3D display (or with all of them hidden)
    vector<const IEditable *> m_tableVRSegments; // Parts of the table drawing segment displays in its VR backbox (hundreds of small flashers or primitives)

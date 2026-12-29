@@ -15,6 +15,7 @@ This is a **beta**, only tested on a Quest 3S. Quest 3 and PICO headsets are not
 
 - Sharper playfields. The first start of each table takes longer, once
 - More tables which were not made for VR get a backglass, a cabinet and their score display at the right place
+- Choose the backglass of a table: point at the table in the list, hold the trigger, then *Backglass* takes a `.directb2s` file or any picture
 - Gottlieb System 3 tables (Street Fighter II for instance) did not accept coins: use *Load Factory Settings* in the menu of the table. It is automatic for the ones which are known to need it, when they are new
 - Tables which did not start because their ROM needs the one of another version of the machine (Game Show for instance): it is now downloaded too, if you gave a link. For a table you already have, start it twice
 - GoldenEye had no music nor voices: use *Turn Up the Machine* in the menu of the table, also automatic when the table is new
@@ -51,7 +52,7 @@ It is installed next to other versions of Visual Pinball and does not share thei
 - Some table scripts do not work in the standalone version of Visual Pinball
 - Fish Tales by VPW: use version 1.1.1 or later of the table, the balls get stuck in the reel with version 1.1
 - After opening many new tables in a row, short pauses may come back: restart the app
-- Backglasses rebuilt from the desktop picture of a table do not always look right
+- Backglasses rebuilt from the desktop picture of a table do not always look right: you can choose another one in the menu of the table
 - If lights are too bright, lower *Bloom Strength* and *Maximum Light* in the graphic settings
 
 ## Problems

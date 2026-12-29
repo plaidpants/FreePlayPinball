@@ -34,6 +34,7 @@ fun TableContextMenu(
     expanded: MutableState<Boolean>,
     onRename: () -> Unit,
     onTableImage: () -> Unit,
+    onBackglass: () -> Unit,
     onViewScript: () -> Unit,
     onShare: () -> Unit,
     onReset: () -> Unit,
@@ -84,6 +85,19 @@ fun TableContextMenu(
             onClick = {
                 expanded.value = false
                 onTableImage()
+            },
+        )
+
+        HorizontalDivider()
+
+        DropdownMenuItem(
+            text = { Text("Backglass", style = MaterialTheme.typography.bodyLarge) },
+            trailingIcon = {
+                Icon(painter = painterResource(id = R.drawable.img_sf_photo_on_rectangle), contentDescription = null, modifier = Modifier.size(20.dp))
+            },
+            onClick = {
+                expanded.value = false
+                onBackglass()
             },
         )
 

@@ -512,6 +512,7 @@ Player::Player(PinTable *const table, const PlayMode playMode)
             m_tableVRDisplays.push_back(flasher);
       }
       ReplaceVRBackglassPlaceholders();
+      LoadUserBackglass();
       const bool hasOwnDisplay = !m_tableVRDisplays.empty();
       float dmdPanelHeight = 0.f;
 
@@ -675,6 +676,13 @@ Player::Player(PinTable *const table, const PlayMode playMode)
                flasher->m_d.m_rotZ = 0.f;
             }
             PLOGI << "Moved " << backglassFlashers.size() << " flashers from beyond the playfield top edge to the VR backglass position";
+            const string script = lowerCase(m_ptable->m_script_text);
+            if (m_vrUserBackglass || (m_vrHasUserB2S && (script.find("b2s") != string::npos || script.find("loadvpm") != string::npos || script.find("vpminit") != string::npos)))
+            {
+               m_floatingDisplays.insert(m_floatingDisplays.end(), backglassFlashers.begin(), backglassFlashers.end()); // Another one was chosen: hide them, even if the script shows them
+               backglassFlashers.clear();
+               backglassSize = Vertex2D(0.f, 0.f);
+            }
          }
 
          // The desktop backdrop (backglass art, EM score reels) is never rendered in VR: rebuild a backglass from it (image and reels) on the implicit
@@ -683,7 +691,7 @@ Player::Player(PinTable *const table, const PlayMode playMode)
          const bool hasReels = m_ptable->GetEMReelsEnabled()
             && std::ranges::any_of(m_ptable->GetParts(), [](const IEditable *part) { return part->GetItemType() == ItemTypeEnum::eItemDispReel; });
          m_vrTableHasBackglass = !backglassFlashers.empty() || !m_vrBackglassPlaceholders.empty();
-         m_vrDesktopBackdropBackglass = backglassFlashers.empty() && (hasReels || FindDesktopPicture() != nullptr);
+         m_vrDesktopBackdropBackglass = m_vrUserBackglass == nullptr && backglassFlashers.empty() && (hasReels || FindDesktopPicture() != nullptr);
          if (m_vrDesktopBackdropBackglass)
          {
             PLOGI << "Table not designed for VR, showing its desktop backdrop on the VR backglass";
@@ -844,7 +852,7 @@ Player::Player(PinTable *const table, const PlayMode playMode)
                }
             // Until a display is found while playing, rely on the script to know if there will be one (electromechanical machines only have score reels)
             const string script = lowerCase(m_ptable->m_script_text);
-            m_vrBackboxHasDisplay = !m_vrDesktopBackdropBackglass || script.find("vpinmame") != string::npos || script.find("loadvpm") != string::npos;
+            m_vrBackboxHasDisplay = !(m_vrDesktopBackdropBackglass || m_vrUserBackglass) || script.find("vpinmame") != string::npos || script.find("loadvpm") != string::npos;
             UpdateVRBackbox();
          }
          PLOGI << "Table has " << (hasCabinetGeometry ? "a part of a VR cabinet (bottom at " + std::to_string(static_cast<int>(cabinetBottom)) + ')' : "no VR cabinet"s) << ", adding" << (hasCabinetGeometry ? "" : " a body,")
@@ -2851,7 +2859,7 @@ void Player::PrepareFrame()
       m_implicitVRBackglass->m_d.m_isVisible = IsImplicitVRBackglassWanted();
 
    // The backglass rebuilt from the desktop backdrop sits directly on the cabinet when there is no display under it (EM machines), above the display otherwise
-   if (m_vrDesktopBackdropBackglass && m_implicitVRBackglass)
+   if ((m_vrDesktopBackdropBackglass || m_vrUserBackglass) && m_implicitVRBackglass)
    {
       static const string dmdLink = "ctrl://default/display?dmd_only=1"s;
       static const string segLink = "ctrl://default/seg?id=0"s;
@@ -3094,11 +3102,18 @@ void Player::OnAuxRendererChanged(const unsigned int msgId, void* userData, void
          [&priorities](const AncillaryRendererDef &a) { return priorities[a.id] < 0; });
    }
 
+   // The picture chosen by the user is before the plugin ones
+   if (me->m_vrUserBackglass)
+      me->m_ancillaryWndRenderers[VPXWindowId::VPXWINDOW_Backglass].insert(me->m_ancillaryWndRenderers[VPXWindowId::VPXWINDOW_Backglass].begin(),
+         { "VPX.UserBackglass", "Chosen Backglass", "Backglass picture chosen by the user", me, RenderUserBackglass });
+
    // Built-in fallback backglass renderer (after the plugin ones, used when none of them renders), see constructor
    if (me->m_vrDesktopBackdropBackglass)
       me->m_ancillaryWndRenderers[VPXWindowId::VPXWINDOW_Backglass].push_back(
          { "VPX.DesktopBackdrop", "Desktop Backdrop", "Desktop backdrop image and EM reels of tables not designed for VR", me, RenderDesktopBackdrop });
 }
+
+static constexpr float BACKGLASS_LIGHT = 1.8f; // The glass is lit from behind: brighter than a sheet of paper
 
 // Picture of the desktop view of the table. Some tables name an image which they do not have (Flintstones), then use the one of another view, or an
 // image which looks like it.
@@ -3162,6 +3177,73 @@ Texture *Player::FindDesktopPicture() const
    }
    PLOGI << "VR backglass: the table has no backdrop, " << (best ? "using image '" + best->m_name + '\'' : "and nothing which looks like it"s) << ". Wide images:" << wideImages;
    return best;
+}
+
+// Backglass chosen by the user for this table, instead of the one of the table or the one guessed from it (see TableManager.setBackglass): either
+// a picture, or a directb2s file which is found by the B2S plugin like any other, with a mark to know that it was chosen.
+void Player::LoadUserBackglass()
+{
+   const auto companion = [this](const string &extension) { return std::filesystem::path(m_ptable->m_filename).replace_extension(extension); };
+   m_vrUserBackglass = nullptr;
+   m_vrHasUserB2S = FileExists(companion(".backglass.chosen"s)) && FileExists(companion(".directb2s"s));
+   if (const std::filesystem::path path = companion(".backglass.jpg"s); FileExists(path))
+   {
+      m_vrUserBackglass = BaseTexture::CreateFromFile(path);
+      if (m_vrUserBackglass)
+      {
+         m_vrUserBackglass->SetName("VR chosen backglass"s);
+         m_vrUserBackglass->SetIsOpaque(true);
+         m_vrBackglassAspect = clamp(static_cast<float>(m_vrUserBackglass->width()) / static_cast<float>(m_vrUserBackglass->height()), 1.f, 2.f);
+         SetVRCabinetColor(*m_vrUserBackglass);
+      }
+      PLOGI << "VR backglass: " << (m_vrUserBackglass ? std::format("picture chosen by the user, {}x{}", m_vrUserBackglass->width(), m_vrUserBackglass->height()) : "the picture chosen by the user can not be read"s);
+   }
+   else if (m_vrHasUserB2S)
+      PLOGI << "VR backglass: directb2s file chosen by the user";
+}
+
+int MSGPIAPI Player::RenderUserBackglass(VPXRenderContext2D *ctx, void *context)
+{
+   Player *const me = static_cast<Player *>(context);
+   if (me->m_vrUserBackglass == nullptr || !me->m_vrDesktopBackdropBackglassEnabled)
+      return 0;
+   ctx->srcWidth = 1.f;
+   ctx->srcHeight = 1.f;
+   Renderer::DrawTableImage(ctx, me->m_vrUserBackglass.get(), 0.f, 0.f, 1.f, 1.f, 0.f, 0.f, 1.f, 1.f, BACKGLASS_LIGHT);
+   return 1;
+}
+
+// Paint the cabinet in a dark tone of the main color of the art, like the sides of most machines
+void Player::SetVRCabinetColor(const BaseTexture &picture)
+{
+   if (picture.m_format != BaseTexture::SRGB && picture.m_format != BaseTexture::SRGBA && picture.m_format != BaseTexture::RGB && picture.m_format != BaseTexture::RGBA)
+      return;
+   const size_t channels = picture.HasAlpha() ? 4 : 3;
+   constexpr int bins = 18;
+   float weight[bins] = {}, sum[bins][3] = {};
+   const uint8_t *const pixels = static_cast<const uint8_t *>(picture.datac());
+   for (size_t i = 0; i < static_cast<size_t>(picture.width()) * picture.height(); i += 37)
+   {
+      const uint8_t *const p = pixels + i * channels;
+      const int hi = max(p[0], max(p[1], p[2])), lo = min(p[0], min(p[1], p[2]));
+      if (hi < 60 || (hi - lo) * 5 < hi * 2) // Too dark or too grey to have a color
+         continue;
+      const float range = static_cast<float>(hi - lo);
+      float hue = hi == p[0] ? static_cast<float>(p[1] - p[2]) / range : hi == p[1] ? 2.f + static_cast<float>(p[2] - p[0]) / range : 4.f + static_cast<float>(p[0] - p[1]) / range;
+      if (hue < 0.f)
+         hue += 6.f;
+      const int bin = clamp(static_cast<int>(hue * static_cast<float>(bins) / 6.f), 0, bins - 1);
+      weight[bin] += range;
+      for (int c = 0; c < 3; c++)
+         sum[bin][c] += range * static_cast<float>(p[c]);
+   }
+   const int main = static_cast<int>(std::max_element(weight, weight + bins) - weight);
+   const float peak = max(sum[main][0], max(sum[main][1], sum[main][2]));
+   if (peak > 0.f)
+   {
+      const auto tone = [&](const int c) { return static_cast<int>(12.f + 68.f * sum[main][c] / peak); };
+      m_vrCabinetColor = RGB(tone(0), tone(1), tone(2));
+   }
 }
 
 // Rebuild the backglass picture from the images of the table, once (see BackdropComposer). A full backglass picture of the table is used when there
@@ -3263,34 +3345,7 @@ void Player::BuildDesktopBackdropBackglass()
    picture->SetIsOpaque(true);
    m_vrBackdropPicture = picture;
 
-   // Paint the cabinet in a dark tone of the main color of the art, like the sides of most machines
-   {
-      constexpr int bins = 18;
-      float weight[bins] = {}, sum[bins][3] = {};
-      const uint8_t *const pixels = static_cast<const uint8_t *>(picture->datac());
-      for (size_t i = 0; i < static_cast<size_t>(panelW) * panelH; i += 37)
-      {
-         const uint8_t *const p = pixels + i * 3;
-         const int hi = max(p[0], max(p[1], p[2])), lo = min(p[0], min(p[1], p[2]));
-         if (hi < 60 || (hi - lo) * 5 < hi * 2) // Too dark or too grey to have a color
-            continue;
-         const float range = static_cast<float>(hi - lo);
-         float hue = hi == p[0] ? static_cast<float>(p[1] - p[2]) / range : hi == p[1] ? 2.f + static_cast<float>(p[2] - p[0]) / range : 4.f + static_cast<float>(p[0] - p[1]) / range;
-         if (hue < 0.f)
-            hue += 6.f;
-         const int bin = clamp(static_cast<int>(hue * static_cast<float>(bins) / 6.f), 0, bins - 1);
-         weight[bin] += range;
-         for (int c = 0; c < 3; c++)
-            sum[bin][c] += range * static_cast<float>(p[c]);
-      }
-      const int main = static_cast<int>(std::max_element(weight, weight + bins) - weight);
-      const float peak = max(sum[main][0], max(sum[main][1], sum[main][2]));
-      if (peak > 0.f)
-      {
-         const auto tone = [&](const int c) { return static_cast<int>(12.f + 68.f * sum[main][c] / peak); };
-         m_vrCabinetColor = RGB(tone(0), tone(1), tone(2));
-      }
-   }
+   SetVRCabinetColor(*picture);
 
    PLOGI << "VR backglass: made from image '" << sourceName << "' " << layout.width << 'x' << layout.height << ", left part " << layout.leftX << ".." << (layout.leftX + layout.leftW)
          << ", right part " << layout.rightX << ".." << (layout.rightX + layout.rightW) << ", rows " << layout.top << ".." << layout.bottom
@@ -3539,14 +3594,13 @@ int MSGPIAPI Player::RenderDesktopBackdrop(VPXRenderContext2D *ctx, void *contex
       return 0;
    const BackdropComposer::Layout &layout = me->m_vrBackdropLayout;
 
-   constexpr float backglassLight = 1.8f; // The glass is lit from behind: brighter than a sheet of paper
    // Everything is placed relatively to the panel
    ctx->srcWidth = 1.f;
    ctx->srcHeight = 1.f;
    bool rendered = false;
    if (me->m_vrBackdropPicture)
    {
-      Renderer::DrawTableImage(ctx, me->m_vrBackdropPicture.get(), 0.f, 0.f, 1.f, 1.f, 0.f, 0.f, 1.f, 1.f, backglassLight);
+      Renderer::DrawTableImage(ctx, me->m_vrBackdropPicture.get(), 0.f, 0.f, 1.f, 1.f, 0.f, 0.f, 1.f, 1.f, BACKGLASS_LIGHT);
       rendered = true;
    }
 
@@ -3568,7 +3622,7 @@ int MSGPIAPI Player::RenderDesktopBackdrop(VPXRenderContext2D *ctx, void *contex
             const BackdropComposer::Rect r = layout.ToPanel({ x * sx, y * sy, (x + w) * sx, (y + h) * sy });
             if (r.x0 < -0.01f || r.y0 < -0.01f || r.x1 > 1.01f || r.y1 > 1.01f)
                return; // Out of the glass
-            Renderer::DrawTableImage(ctx, image, u0, v0, u1, v1, r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0, backglassLight);
+            Renderer::DrawTableImage(ctx, image, u0, v0, u1, v1, r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0, BACKGLASS_LIGHT);
             rendered = true;
          });
    }

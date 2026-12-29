@@ -497,6 +497,63 @@ class TableManager(private val context: Context) {
         return withContext(Dispatchers.IO) { performExtractScript(table, onProgress) }
     }
 
+    enum class Backglass {
+        TABLE,
+        PICTURE,
+        B2S,
+    }
+
+    /** The backglass chosen by the user for [table], if any. The files are read by the player, see Player::LoadUserBackglass. */
+    fun getBackglass(table: Table): Backglass {
+        val base = buildPath(table.path).substringBeforeLast('.')
+        return when {
+            File("$base.backglass.jpg").exists() -> Backglass.PICTURE
+            File("$base.backglass.chosen").exists() -> Backglass.B2S
+            else -> Backglass.TABLE
+        }
+    }
+
+    /** Uses the picture or .directb2s file at [uri] as the backglass of [table], or its own one again if null. Throws an exception with a message for the user. */
+    suspend fun setBackglass(table: Table, uri: Uri?): Backglass =
+        withContext(Dispatchers.IO) {
+            if (requiresStaging) throw Exception("This is only possible when the tables are stored in the application.")
+            val base = buildPath(table.path).substringBeforeLast('.')
+            val picture = File("$base.backglass.jpg")
+            val chosen = File("$base.backglass.chosen")
+            val b2s = File("$base.directb2s")
+            val original = File("$base.directb2s.original") // The one which came with the table
+            val newPicture = File("$base.backglass.jpg.new")
+            val newB2S = File("$base.directb2s.new")
+            val work = File(context.cacheDir, "backglass.tmp")
+            try {
+                if (uri != null) {
+                    val input = context.contentResolver.openInputStream(uri) ?: throw Exception("This file can not be opened.")
+                    input.use { BackglassFile.read(it, newPicture, newB2S, work) }
+                }
+                // The new one is valid: remove the previous choice
+                picture.delete()
+                if (chosen.exists()) {
+                    b2s.delete()
+                    if (original.exists()) original.renameTo(b2s)
+                    chosen.delete()
+                }
+                if (newPicture.exists() && !newPicture.renameTo(picture)) throw Exception("The picture could not be saved.")
+                if (newB2S.exists()) {
+                    if (b2s.exists()) b2s.renameTo(original)
+                    if (!newB2S.renameTo(b2s)) {
+                        if (original.exists()) original.renameTo(b2s)
+                        throw Exception("The backglass could not be saved.")
+                    }
+                    chosen.writeText("")
+                }
+            } finally {
+                newPicture.delete()
+                newB2S.delete()
+                work.delete()
+            }
+            getBackglass(table)
+        }
+
     fun resetTableIni(table: Table): Boolean {
         loadPaths()
         val iniRelativePath = table.path.substringBeforeLast('.') + ".ini"

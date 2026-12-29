@@ -2,6 +2,7 @@ package org.vpinball.app.ui.screens.landing
 
 import android.content.ActivityNotFoundException
 import android.graphics.ImageDecoder
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -53,11 +54,13 @@ import androidx.compose.ui.unit.dp
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.vpinball.app.Table
 import org.vpinball.app.TableGridSize
+import org.vpinball.app.TableManager
 import org.vpinball.app.TableViewMode
 import org.vpinball.app.VPinballManager
 import org.vpinball.app.jni.VPinballLogLevel
@@ -107,6 +110,43 @@ fun TablesList(
 
     var showTableImageSheet by remember { mutableStateOf(false) }
 
+    var showBackglassSheet by remember { mutableStateOf(false) }
+    var backglass by remember { mutableStateOf(TableManager.Backglass.TABLE) }
+    var backglassMessage by remember { mutableStateOf<String?>(null) }
+    var isSettingBackglass by remember { mutableStateOf(false) }
+    fun editBackglass(table: Table) {
+        currentTable = table
+        backglass = TableManager.getInstance().getBackglass(table)
+        backglassMessage = null
+        showBackglassSheet = true
+    }
+    fun setBackglass(uri: Uri?) {
+        val table = currentTable ?: return
+        if (isSettingBackglass) return
+        isSettingBackglass = true
+        backglassMessage = "Reading the file..."
+        coroutineScope.launch {
+            try {
+                backglass = TableManager.getInstance().setBackglass(table, uri)
+                backglassMessage =
+                    when (backglass) {
+                        TableManager.Backglass.PICTURE -> "Done: this picture will be shown the next time you start the table."
+                        TableManager.Backglass.B2S -> "Done: this backglass will be shown the next time you start the table, if its script supports it."
+                        TableManager.Backglass.TABLE -> "Done: the table uses its own backglass again."
+                    }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                VPinballManager.log(VPinballLogLevel.ERROR, "Unable to change the backglass: $e")
+                backglassMessage = e.message ?: "This file can not be used."
+            } finally {
+                isSettingBackglass = false
+            }
+        }
+    }
+    val backglassPickerLauncher =
+        rememberLauncherForActivityResult(contract = ActivityResultContracts.OpenDocument(), onResult = { uri -> if (uri != null) setBackglass(uri) })
+
     val focusRequester = remember { FocusRequester() }
 
     val photoPickerLauncher =
@@ -150,6 +190,7 @@ fun TablesList(
                                     currentTable = table
                                     showTableImageSheet = true
                                 },
+                                onBackglass = { editBackglass(table) },
                                 onViewScript = { onViewScript(table) },
                                 onShare = { onShare(table) },
                                 onReset = { table.resetIni() },
@@ -188,6 +229,7 @@ fun TablesList(
                                             currentTable = table
                                             showTableImageSheet = true
                                         },
+                                        onBackglass = { editBackglass(table) },
                                         onViewScript = { onViewScript(table) },
                                         onShare = { onShare(table) },
                                         onReset = { table.resetIni() },
@@ -253,6 +295,63 @@ fun TablesList(
                     }
                 }
                 if (useVrKeyboard) VrKeyboard(state = renameName, onDone = { acceptName() }, modifier = Modifier.align(Alignment.BottomCenter), symbols = nameSymbols)
+            }
+        }
+
+        if (showBackglassSheet) {
+            InlineSheet(onDismissRequest = { showBackglassSheet = false }) {
+                Column {
+                    Text(
+                        text =
+                            backglassMessage
+                                ?: ("Choose a .directb2s file, a picture, or a .zip with one of them. " +
+                                    "The scores of old machines, drawn on their backglass, are not shown over a picture. " +
+                                    "Tables made for VR may keep the backglass they are built with."),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    RoundedCard {
+                        TextButton(
+                            onClick = {
+                                try {
+                                    backglassPickerLauncher.launch(arrayOf("*/*"))
+                                } catch (e: ActivityNotFoundException) {
+                                    backglassMessage = "There is no application to choose files."
+                                }
+                            },
+                            enabled = !isSettingBackglass,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = "Choose a File",
+                                color = if (isSettingBackglass) Color.Gray else Color.VpxRed,
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.Normal,
+                            )
+                        }
+
+                        if (backglass != TableManager.Backglass.TABLE) {
+                            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+
+                            TextButton(onClick = { setBackglass(null) }, enabled = !isSettingBackglass, modifier = Modifier.fillMaxWidth()) {
+                                Text(
+                                    text = "Use the One of the Table Again",
+                                    color = if (isSettingBackglass) Color.Gray else Color.VpxRed,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.Normal,
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    RoundedCard {
+                        TextButton(onClick = { showBackglassSheet = false }, modifier = Modifier.fillMaxWidth()) {
+                            Text(text = "Close", color = Color.VpxRed, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
             }
         }
 
