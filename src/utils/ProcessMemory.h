@@ -10,7 +10,9 @@ namespace ProcessMemory
 {
 #ifdef __ANDROID__
 std::string Describe();
+int GetPageTables(); // kB, never given back until the process ends when the addresses stay reserved
 #else
+inline int GetPageTables() { return 0; }
 inline std::string Describe() { return {}; }
 #endif
 }

@@ -147,6 +147,8 @@ RenderTarget* RenderProbe::Render(const unsigned int renderMask)
    }
    case SCREEN_SPACE_TRANSPARENCY:
    {
+      if (!m_useRefractions)
+         return nullptr;
       if (m_dirty)
       {
          m_dirty = false;
@@ -211,6 +213,7 @@ void RenderProbe::ApplyAreaOfInterest(RenderPass* pass)
 //////////////////////////////////////////////////////////////////////////////////////////////////
 // Roughness implementation, using downscaling and bluring
 
+std::atomic<bool> RenderProbe::m_useRefractions = true;
 std::atomic<bool> RenderProbe::m_halfResolutionReflections = false;
 
 int RenderProbe::GetDownscale() const

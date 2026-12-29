@@ -5,6 +5,7 @@
 
 #ifdef __ANDROID__
 #include <dirent.h>
+#include <fcntl.h>
 #include <fstream>
 #include <unistd.h>
 #include <unordered_map>
@@ -40,6 +41,79 @@ std::string Simplify(std::string name)
 
 }
 
+int ProcessMemory::GetPageTables()
+{
+   std::ifstream status("/proc/self/status");
+   for (std::string line; std::getline(status, line);)
+      if (line.starts_with("VmPTE:"))
+         return atoi(line.c_str() + 6);
+   return 0;
+}
+
+// Areas which take the most time to be measured. The system gives the areas one by one when reading less than the size of a description
+static std::string GetSlowestAreas()
+{
+   struct Area
+   {
+      uint64_t us;
+      std::string text;
+   };
+   std::vector<Area> areas;
+   const int file = open("/proc/self/smaps", O_RDONLY | O_CLOEXEC);
+   if (file < 0)
+      return {};
+   std::string header;
+   uint64_t us = 0;
+   const auto push = [&]()
+   {
+      if (us >= 300)
+      {
+         unsigned long long start = 0, end = 0;
+         sscanf(header.c_str(), "%llx-%llx", &start, &end);
+         const size_t name = header.find_last_of(' ');
+         areas.push_back({ us, std::format("{:.1f} ms {} MB {}{}", static_cast<double>(us) * 1e-3, (end - start) >> 20, header.substr(header.find(' ') + 1, 4), name == std::string::npos ? "" : header.substr(name)) });
+      }
+      us = 0;
+   };
+   char buffer[513];
+   std::string line;
+   while (true)
+   {
+      const uint64_t start = usec();
+      const ssize_t n = read(file, buffer, sizeof(buffer) - 1);
+      const uint64_t elapsed = usec() - start;
+      if (n <= 0)
+         break;
+      bool isNew = false;
+      for (ssize_t i = 0; i < n; i++)
+      {
+         if (buffer[i] != '\n')
+         {
+            line += buffer[i];
+            continue;
+         }
+         // First line of an area: address range
+         if (const size_t dash = line.find('-'); dash != std::string::npos && dash >= 8 && dash <= 16 && line.find_first_not_of("0123456789abcdef") == dash)
+         {
+            push();
+            header = line;
+            us = elapsed;
+            isNew = true;
+         }
+         line.clear();
+      }
+      if (!isNew)
+         us += elapsed;
+   }
+   push();
+   close(file);
+   std::ranges::sort(areas, [](const Area& a, const Area& b) { return a.us > b.us; });
+   std::string text;
+   for (size_t i = 0; i < min(areas.size(), static_cast<size_t>(8)); i++)
+      text += (i == 0 ? "" : ", ") + areas[i].text;
+   return text;
+}
+
 std::string ProcessMemory::Describe()
 {
    std::unordered_map<std::string, int> areas, files;
@@ -69,19 +143,14 @@ std::string ProcessMemory::Describe()
       }
       closedir(dir);
    }
-   int pageTables = 0;
-   {
-      std::ifstream status("/proc/self/status");
-      for (std::string line; std::getline(status, line);)
-         if (line.starts_with("VmPTE:"))
-            pageTables = atoi(line.c_str() + 6);
-   }
+   const int pageTables = GetPageTables();
    const uint64_t start = usec();
    {
       std::ifstream rollup("/proc/self/smaps_rollup");
       for (std::string line; std::getline(rollup, line);) { }
    }
-   return std::format("Process: memory measured in {:.1f} ms, {} areas ({}), {} files ({}), page tables {} kB", static_cast<double>(usec() - start) * 1e-3, nAreas, GetTop(areas, 12), nFiles, GetTop(files, 8), pageTables);
+   const double ms = static_cast<double>(usec() - start) * 1e-3;
+   return std::format("Process: memory measured in {:.1f} ms, {} areas ({}), {} files ({}), page tables {} kB, slowest areas: {}", ms, nAreas, GetTop(areas, 12), nFiles, GetTop(files, 8), pageTables, GetSlowestAreas());
 }
 
 #endif

@@ -1853,6 +1853,7 @@ float VRDevice::StartAutoResolution(const Settings& tableSettings)
    m_fastShadingMode = tableSettings.GetPlayerVR_FastShading();
    m_halfReflectionsMode = tableSettings.GetPlayerVR_HalfReflections();
    m_simplifiedPartsMode = tableSettings.GetPlayerVR_SimplifiedParts();
+   RenderProbe::m_useRefractions = true;
    m_autoResolution.Start(s_autoResolutionScale, m_displayRefreshRateMode == AutoRefreshRateMode, s_autoRefreshRate);
    const float scale = m_autoResolutionEnabled ? GetAutoResolutionScale() : tableSettings.GetPlayer_AAFactor();
    PLOGI << "Automatic resolution: " << (m_autoResolutionEnabled ? "enabled" : "disabled") << ", starting at scale: " << scale;
@@ -1920,6 +1921,8 @@ void VRDevice::UpdateAutoResolution(const XrFrameState& frameState, const bool i
          PLOGI << std::format("Automatic resolution: scale {:.1f} -> {:.1f}, {:.0f} Hz (late frames: {:.1f}%, GPU: {:.1f} ms)", //
             prevScale, m_autoResolution.GetScale(), m_autoResolution.GetRate(), 100.f * m_autoResolution.GetLate(), m_autoResolution.GetGpuMs());
          s_autoResolutionScale = m_autoResolution.GetScale();
+         if (m_autoResolution.GetScale() < prevScale && m_autoResolution.GetScale() < 0.75f && RenderProbe::m_useRefractions.exchange(false))
+            PLOGI << "Table too heavy for the headset: refractions disabled";
       }
       if (change == VRAutoResolution::Change::Rate)
          RequestRefreshRate(m_autoResolution.GetRate());
@@ -1939,8 +1942,8 @@ void VRDevice::UpdateAutoResolution(const XrFrameState& frameState, const bool i
    if (m_autoResolutionLogTime >= logPeriod)
    {
       m_autoResolutionLogTime = 0.f;
-      PLOGI << std::format("Performance: {:.1f} ms per frame, scale {:.1f}, late frames: {:.1f}%, GPU: {:.1f} ms, CPU: {:.1f} ms, fast shading: {}, half reflections: {}, simplified parts: {}", static_cast<double>(frameState.predictedDisplayPeriod) * 1e-6,
-         m_autoResolution.GetScale(), 100.f * m_autoResolution.GetLate(), gpuMs, QueryPerformanceMetric(m_cpuTimePath), Shader::m_useFastPrograms ? "on" : "off", RenderProbe::m_halfResolutionReflections ? "on" : "off", Primitive::m_useSimplifiedMeshes ? "on" : "off");
+      PLOGI << std::format("Performance: {:.1f} ms per frame, scale {:.1f}, late frames: {:.1f}%, GPU: {:.1f} ms, CPU: {:.1f} ms, fast shading: {}, half reflections: {}, simplified parts: {}, refractions: {}", static_cast<double>(frameState.predictedDisplayPeriod) * 1e-6,
+         m_autoResolution.GetScale(), 100.f * m_autoResolution.GetLate(), gpuMs, QueryPerformanceMetric(m_cpuTimePath), Shader::m_useFastPrograms ? "on" : "off", RenderProbe::m_halfResolutionReflections ? "on" : "off", Primitive::m_useSimplifiedMeshes ? "on" : "off", RenderProbe::m_useRefractions ? "on" : "off");
       const VRViewMargin::Stats border = m_viewMargin.PopStats();
       #ifdef QUEST_RELEASE
       (void)border;

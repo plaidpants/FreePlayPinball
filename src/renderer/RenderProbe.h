@@ -67,6 +67,7 @@ public:
    void SetRenderResolution(const int prevWidth, const int prevHeight, const int width, const int height); // Select the render targets matching the main one, keeping the others to allow switching back
 
    static const string PLAYFIELD_REFLECTION_RENDERPROBE_NAME;
+   static std::atomic<bool> m_useRefractions; // Each one needs a copy of the picture rendered so far, which is slow on standalone headsets: disabled for the tables which are too heavy
    static std::atomic<bool> m_halfResolutionReflections; // Live switch, only used for VR
 
 private:

@@ -126,7 +126,6 @@ private:
    static constexpr float LateFrames = 0.04f; // Share of late frames which is visible
    static constexpr float DownTarget = 0.9f, UpTarget = 0.85f; // Share of the frame time to use after a change
    static constexpr float MinUpDelay = 4.f;
-   static constexpr float LockTime = 180.f; // Time during which the resolution is kept, once known that it does not matter
    static constexpr int MaxStepFailures = 2;
    static constexpr float RateUpDelay = 10.f;
    static constexpr int MinFastRateStep = 2; // Do not go under this step (80%) to reach a faster rate
@@ -156,12 +155,6 @@ private:
       bool m_checkDown = false;
       float m_lateBefore = 0.f;
       int m_stepBefore = 0;
-      // With GPU time: check that the resolution changes the time
-      bool m_checkUp = false;
-      float m_gpuBefore = 0.f;
-      float m_probeDelay = 0.f;
-      float m_lateGpuSum = 0.f, m_lateSum = 0.f; // Over the late windows at this resolution
-      int m_lateGpuCount = 0;
       float m_lock = 0.f; // Time during which resolution is not lowered, as it is not what limits the speed
 
       bool m_selectRate = false;
@@ -188,8 +181,6 @@ private:
    {
       SetStep(step);
       Hold(ChangeHold);
-      m_state.m_lateGpuSum = m_state.m_lateSum = 0.f;
-      m_state.m_lateGpuCount = 0;
       return Change::Scale;
    }
 
@@ -212,14 +203,11 @@ private:
       s.m_gpuMs = hasGpu ? window.m_gpuSum / static_cast<float>(window.m_gpuCount) : 0.f;
       s.m_sinceUp += window.m_seconds;
       s.m_lock = max(0.f, s.m_lock - window.m_seconds);
-      s.m_probeDelay = max(0.f, s.m_probeDelay - window.m_seconds);
 
       const bool isLate = s.m_late > LateFrames;
       if (!isLate && !(hasGpu && s.m_gpuMs > budget))
       {
-         s.m_checkDown = s.m_checkUp = false;
-         s.m_lateGpuSum = s.m_lateSum = 0.f;
-         s.m_lateGpuCount = 0;
+         s.m_checkDown = false;
          s.m_lateWindows = 0;
          s.m_goodTime += window.m_seconds;
          if (s.m_sinceUp > 15.f && s.m_sinceUp < 1e5f) // The last raise was fine
@@ -239,14 +227,7 @@ private:
       const bool isOverloaded = hasGpu && isLate && (s.m_late > 0.1f || s.m_gpuMs > 0.97f * budget);
       if (s.m_lateWindows < (isOverloaded ? 1 : 2))
          return Change::None;
-      if (hasGpu)
-      {
-         if (const Change change = CheckPixelsMatter(); change != Change::None)
-            return change;
-         if (s.m_lock > 0.f)
-            return Change::None;
-      }
-      else
+      if (!hasGpu)
       {
          if (s.m_lock > 0.f)
             return Change::None;
@@ -262,64 +243,6 @@ private:
       return Lower(hasGpu ? s.m_gpuMs : budget / (1.f - s.m_late), budget, hasGpu);
    }
 
-   // Some tables are limited by the number of triangles: they take the same time at any resolution, so a low one only makes them blurry.
-   // Called when the GPU is late, with the last window measured.
-   Change CheckPixelsMatter()
-   {
-      State& s = m_state;
-      constexpr float share = 0.35f; // Of the expected change
-      s.m_lateGpuSum += s.m_gpuMs;
-      s.m_lateSum += s.m_late;
-      s.m_lateGpuCount++;
-      const float gpuMs = s.m_lateGpuSum / static_cast<float>(s.m_lateGpuCount), late = s.m_lateSum / static_cast<float>(s.m_lateGpuCount);
-      if (s.m_checkDown)
-      {
-         const float expected = s.m_gpuBefore - Predict(s.m_gpuBefore, Scales[s.m_stepBefore], Scales[s.m_step]);
-         if (expected < 1.f)
-            s.m_checkDown = false; // Too small to be measured
-         else if (s.m_lateGpuCount < 3)
-            s.m_lock = max(s.m_lock, 1.f);
-         else
-         {
-            s.m_checkDown = false;
-            if (s.m_gpuBefore - gpuMs < share * expected)
-            {
-               s.m_lock = LockTime;
-               return ChangeStep(s.m_stepBefore);
-            }
-         }
-         return Change::None;
-      }
-      if (s.m_checkUp)
-      {
-         if (s.m_lateGpuCount < 4)
-         {
-            s.m_lock = max(s.m_lock, 1.f); // Do not lower it while measuring
-            return Change::None;
-         }
-         s.m_checkUp = false;
-         const float expected = Predict(s.m_gpuBefore, Scales[s.m_stepBefore], Scales[s.m_step]) - s.m_gpuBefore;
-         if (gpuMs - s.m_gpuBefore < share * expected && late < s.m_lateBefore + 0.06f)
-         {
-            s.m_lock = LockTime;
-            return Change::None;
-         }
-         s.m_probeDelay = 300.f;
-         return ChangeStep(s.m_stepBefore);
-      }
-      // Still late at the lowest resolution: try a better one
-      if (s.m_step == 0 && s.m_lateGpuCount >= 12 && s.m_probeDelay <= 0.f)
-      {
-         s.m_probeDelay = 60.f;
-         s.m_checkUp = true;
-         s.m_gpuBefore = gpuMs;
-         s.m_lateBefore = late;
-         s.m_stepBefore = s.m_step;
-         return ChangeStep(static_cast<int>(Scales.size()) - 2);
-      }
-      return Change::None;
-   }
-
    Change Lower(const float ms, const float budget, const bool hasGpu)
    {
       State& s = m_state;
@@ -333,14 +256,9 @@ private:
       if (s.m_sinceUp < 10.f) // Raising was a mistake
          s.m_stepFailures[s.m_step] = min(s.m_stepFailures[s.m_step] + 1, MaxStepFailures);
       s.m_sinceUp = 1e6f;
-      s.m_checkDown = true;
-      if (hasGpu)
+      if (!hasGpu)
       {
-         s.m_gpuBefore = ms;
-         s.m_stepBefore = s.m_step;
-      }
-      else
-      {
+         s.m_checkDown = true;
          s.m_lateBefore = s.m_late;
          s.m_stepBefore = s.m_step;
       }

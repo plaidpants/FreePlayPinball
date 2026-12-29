@@ -91,6 +91,16 @@ using namespace VPX;
 #define WIN32_PLAYER_WND_CLASSNAME _T("VPPlayer")
 
 
+// To find which step of the loading makes the process use more page tables, see ProcessMemory
+static string PageTables()
+{
+   #if defined(__ANDROID__) && !defined(QUEST_RELEASE)
+      return " (page tables " + std::to_string(ProcessMemory::GetPageTables()) + " kB)";
+   #else
+      return {};
+   #endif
+}
+
 Player::Player(PinTable *const table, const PlayMode playMode)
    : m_ptable(table)
    , m_playMode(playMode)
@@ -135,7 +145,7 @@ Player::Player(PinTable *const table, const PlayMode playMode)
 
    // Load player plugins
 
-   PLOGI << "Loading player plugins"; // For profiling
+   PLOGI << "Loading player plugins" << PageTables(); // For profiling
    
 #ifdef __LIBVPINBALL__
    VPinballLib::VPinballLib::SetupStaticPlugins(m_pluginManager);
@@ -187,7 +197,7 @@ Player::Player(PinTable *const table, const PlayMode playMode)
 
    // Prepare table for playing
 
-   PLOGI << "Compiling script"; // For profiling
+   PLOGI << "Compiling script" << PageTables(); // For profiling
 
    // make sure the load directory is the active directory
    SetCurrentDirectory(table->m_filename.parent_path().string().c_str());
@@ -282,7 +292,7 @@ Player::Player(PinTable *const table, const PlayMode playMode)
 
    m_minphyslooptime = m_ptable->m_settings.GetPlayer_MinPhysLoopTime();
 
-   PLOGI << "Creating main window"; // For profiling
+   PLOGI << "Creating main window" << PageTables(); // For profiling
    {
       #if defined(_MSC_VER) && !defined(__STANDALONE__)
          WNDCLASS wc = {};
@@ -347,7 +357,7 @@ Player::Player(PinTable *const table, const PlayMode playMode)
 
    TRACE_FUNCTION();
 
-   PLOGI << "Initializing player"; // For profiling
+   PLOGI << "Initializing player" << PageTables(); // For profiling
 
    set_lowest_possible_win_timer_resolution();
 
@@ -360,7 +370,7 @@ Player::Player(PinTable *const table, const PlayMode playMode)
 
    //
 
-   PLOGI << "Initializing renderer (global states & resources)"; // For profiling
+   PLOGI << "Initializing renderer (global states & resources)" << PageTables(); // For profiling
 
    if (ViewSetup &viewSetup = m_ptable->GetViewSetup(); viewSetup.mMode == VLM_WINDOW)
       viewSetup.SetWindowModeFromSettings(m_ptable);
@@ -396,7 +406,7 @@ Player::Player(PinTable *const table, const PlayMode playMode)
 
    m_renderer->m_renderDevice->m_vsyncCount = 1;
 
-   PLOGI << "Initializing inputs & implicit objects"; // For profiling
+   PLOGI << "Initializing inputs & implicit objects" << PageTables(); // For profiling
 
    Ball::ResetBallIDCounter();
 
@@ -474,7 +484,12 @@ Player::Player(PinTable *const table, const PlayMode playMode)
          const bool isDisplay = flasher->m_d.m_renderMode != FlasherData::FLASHER;
          // Displays beside the playfield, for the desktop view: moved below to the place of a real one
          const Vertex2D &lo = flasher->m_curve.GetMinBound(), &hi = flasher->m_curve.GetMaxBound();
-         if (!hasVRNames && (hi.x <= m_ptable->m_left || lo.x >= m_ptable->m_right) && flasher->m_d.m_rotY == 0.f && flasher->m_d.m_rotZ == 0.f)
+         const float inside = min(hi.x, m_ptable->m_right) - max(lo.x, m_ptable->m_left);
+         if (isDisplay)
+            PLOGI << std::format("Table display '{}': {:.0f}..{:.0f}, {:.0f}..{:.0f}, height {:.0f}, rotation {:.0f} {:.0f} {:.0f}, playfield {:.0f} x {:.0f}, table {}", flasher->GetName(), lo.x, hi.x, lo.y, hi.y, flasher->m_d.m_height,
+               flasher->m_d.m_rotX, flasher->m_d.m_rotY, flasher->m_d.m_rotZ, m_ptable->m_right, m_ptable->m_bottom, hasVRNames ? "with VR parts" : "without VR parts");
+         const bool isStraight = flasher->m_d.m_rotY == 0.f && flasher->m_d.m_rotZ == 0.f;
+         if (!hasVRNames && (inside <= 0.f || (isDisplay && inside < 0.3f * (hi.x - lo.x))) && (isStraight || isDisplay))
          {
             const Vertex2D center = flasher->m_curve.GetCenter();
             sideParts.push_back({ center.x, center.y, flasher->m_d.m_height, hi.x - lo.x, hi.y - lo.y, flasher->m_d.m_rotX, isDisplay, static_cast<int>(sideFlashers.size()) });
@@ -570,6 +585,7 @@ Player::Player(PinTable *const table, const PlayMode playMode)
             flasher->Translate(Vertex2D { part.x - center.x, m_ptable->m_top + part.y - center.y });
             flasher->m_d.m_height = part.z;
             flasher->m_d.m_rotX = part.rotX;
+            flasher->m_d.m_rotY = flasher->m_d.m_rotZ = 0.f;
          }
          if (!moved.empty())
          {
@@ -830,7 +846,7 @@ Player::Player(PinTable *const table, const PlayMode playMode)
       pf_reflection_probe->SetReflectionPlane(plane);
    }
 
-   PLOGI << "Initializing physics"; // For profiling
+   PLOGI << "Initializing physics" << PageTables(); // For profiling
    m_progressDialog.SetProgress("Initializing Physics..."s, m_progressDialog.GetProgress() + progressRendererLength);
    // Need to set timecur here, for init functions that set timers
    m_physics = new PhysicsEngine(m_ptable);
@@ -1176,7 +1192,7 @@ Player::Player(PinTable *const table, const PlayMode playMode)
 
    //----------------------------------------------------------------------------------
 
-   PLOGI << "Initializing renderer"; // For profiling
+   PLOGI << "Initializing renderer" << PageTables(); // For profiling
    m_progressDialog.SetProgress("Initializing Visuals..."s);
    UpdateLoadingScreen("Initializing Visuals..."s);
 
@@ -1208,7 +1224,7 @@ Player::Player(PinTable *const table, const PlayMode playMode)
 
    if (!IsEditorMode())
    {
-      PLOGI << "Starting script"; // For profiling
+      PLOGI << "Starting script" << PageTables(); // For profiling
       m_progressDialog.SetProgress("Starting Game Scripts..."s, m_progressDialog.GetProgress() + progressVisualLength);
       UpdateLoadingScreen("Starting Game Scripts..."s);
 
@@ -1381,7 +1397,7 @@ Player::Player(PinTable *const table, const PlayMode playMode)
 
    if (g_isMobile)
       PLOGI << ProcessMemory::Describe();
-   PLOGI << "Startup done"; // For profiling
+   PLOGI << "Startup done" << PageTables(); // For profiling
 
 #ifdef __LIBVPINBALL__
    VPinballLib::VPinballLib::SendEvent(VPINBALL_EVENT_PLAYER_STARTED, nullptr);
