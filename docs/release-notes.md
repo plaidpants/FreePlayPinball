@@ -16,12 +16,14 @@ This is a **beta**, only tested on a Quest 3S. Quest 3 and PICO headsets are not
 - Sharper playfields. The first start of each table takes longer, once
 - More tables which were not made for VR get a backglass, a cabinet and their score display at the right place
 - Gottlieb System 3 tables (Street Fighter II for instance) did not accept coins: use *Load Factory Settings* in the menu of the table. It is automatic for the ones which are known to need it, when they are new
+- Tables which did not start because their ROM needs the one of another version of the machine (Game Show for instance): it is now downloaded too, if you gave a link. For a table you already have, start it twice
 - GoldenEye had no music nor voices: use *Turn Up the Machine* in the menu of the table, also automatic when the table is new
 
 **Smoother play**
 
 - Much shorter pauses, about every 20 seconds, on large tables and after playing many tables
 - Less stutter when the ball is next to very detailed parts
+- Tables with many baked lights (Medieval Madness by VPW for instance) need less work from the headset
 - Refractions are turned off on tables which are too heavy for the headset
 
 **Settings**

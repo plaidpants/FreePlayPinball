@@ -28,6 +28,7 @@ public:
       const unsigned int* indices = nullptr;
       size_t indexCount = 0;
       float world[4][3] {}; // Position of the part: 3 axis and translation. Must be the same for parts which are at the same place
+      bool unlit = false; // The normals are not used: lightmaps, which are added to the picture
       bool keepOrder = true; // Triangles of transparent parts are blended in order, so it should not be changed
 
       // Output, empty if there is no point in simplifying the part
@@ -41,6 +42,11 @@ public:
 
    // Simplify the parts of a group, with a maximum error given in world units. Can be called in parallel for different groups
    static void SimplifyGroup(const std::vector<Part*>& group, const float maxError);
+
+private:
+   static bool Simplify(const std::vector<Part*>& group, const float maxError, const bool ignoreUnlitNormals);
+
+public:
 
    // For collisions: merges the vertices at the same position (meshes exported with flat shading have 3 for each triangle, each one being a collision
    // object as well as each edge), then simplifies the parts whose triangles are tiny compared to a ball. 'positions' are in world units, 3 for each vertex.

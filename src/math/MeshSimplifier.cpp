@@ -88,12 +88,22 @@ int MeshSimplifier::FindGroups(std::vector<Part>& parts)
 
 void MeshSimplifier::SimplifyGroup(const std::vector<Part*>& group, const float maxError)
 {
-   if (group.empty())
+   if (Simplify(group, maxError, false))
       return;
+   // The lightmaps made by the usual tools have 3 vertices for each triangle, only because of their normals, which are not used: nothing can be simplified,
+   // and each vertex is processed around 5 times. Merge them, hardly moving anything since these parts lie on others which are already simplified.
+   if (std::ranges::any_of(group, [](const Part* const part) { return part->unlit; }))
+      Simplify(group, 0.2f * maxError, true);
+}
+
+bool MeshSimplifier::Simplify(const std::vector<Part*>& group, const float maxError, const bool ignoreUnlitNormals)
+{
+   if (group.empty())
+      return true;
    const Part& main = *group[0];
    const size_t cornerCount = main.indexCount / 3 * 3;
    if (cornerCount == 0)
-      return;
+      return true;
 
    // Match the corners of the triangles of all parts to the ones of the first part, keeping the order of the later
    std::vector<std::vector<Vertex>> corners(group.size());
@@ -112,6 +122,15 @@ void MeshSimplifier::SimplifyGroup(const std::vector<Part*>& group, const float 
       }
    }
 
+   if (ignoreUnlitNormals)
+      for (size_t p = 0; p < group.size(); p++)
+         if (group[p]->unlit)
+            for (Vertex& vertex : corners[p])
+            {
+               vertex.nx = vertex.ny = 0.f;
+               vertex.nz = 1.f;
+            }
+
    // Merge the vertices which are the same for all parts
    std::vector<meshopt_Stream> streams;
    for (const std::vector<Vertex>& c : corners)
@@ -128,7 +147,7 @@ void MeshSimplifier::SimplifyGroup(const std::vector<Part*>& group, const float 
          positions[v * 3 + i] = corners[0][v].x * main.world[0][i] + corners[0][v].y * main.world[1][i] + corners[0][v].z * main.world[2][i] + main.world[3][i];
    const float extent = meshopt_simplifyScale(positions.data(), vertexCount, 3 * sizeof(float));
    if (!(extent > 0.f) || !std::isfinite(extent))
-      return;
+      return true;
 
    // Keep the shading: a change of the normal by 0.1 (6 degrees) has the same weight as moving the surface by a quarter of the allowed error,
    // and textures may slide by twice the allowed error
@@ -175,10 +194,18 @@ void MeshSimplifier::SimplifyGroup(const std::vector<Part*>& group, const float 
    }
 
    std::vector<unsigned int> simplified(cornerCount);
-   const size_t count = meshopt_simplifyWithAttributes(simplified.data(), indices.data(), cornerCount, positions.data(), vertexCount, 3 * sizeof(float), attributes.data(),
+   size_t count = meshopt_simplifyWithAttributes(simplified.data(), indices.data(), cornerCount, positions.data(), vertexCount, 3 * sizeof(float), attributes.data(),
       nAttributes * sizeof(float), weights.data(), nAttributes, nullptr, 0, maxError, meshopt_SimplifyErrorAbsolute, nullptr);
-   if (count == 0 || count > cornerCount * 9 / 10)
-      return;
+   if (count == 0)
+      return true;
+   if (count > cornerCount * 9 / 10)
+   {
+      // Not worth moving anything, but the merged vertices may be
+      if (!ignoreUnlitNormals || vertexCount > main.vertexCount * 7 / 10)
+         return false;
+      simplified = indices;
+      count = cornerCount;
+   }
    simplified.resize(count);
 
    for (size_t p = 0; p < group.size(); p++)
@@ -190,6 +217,7 @@ void MeshSimplifier::SimplifyGroup(const std::vector<Part*>& group, const float 
       part.newVertices.resize(vertexCount);
       part.newVertices.resize(meshopt_optimizeVertexFetch(part.newVertices.data(), part.newIndices.data(), count, corners[p].data(), vertexCount, sizeof(Vertex)));
    }
+   return true;
 }
 
 void MeshSimplifier::PrepareCollision(std::vector<float>& positions, std::vector<unsigned int>& indices)

@@ -942,7 +942,8 @@ void Primitive::PrepareSimplifiedMeshes(const vector<IEditable *> &parts)
             mesh.world[i][j] = prim->m_fullMatrix.m[i][j];
       const Material *const mat = prim->m_ptable->GetMaterial(prim->m_d.m_szMaterial);
       const Texture *const img = prim->m_ptable->GetImage(prim->m_d.m_szImage);
-      mesh.keepOrder = mat->m_bOpacityActive || prim->m_d.m_addBlend || (img && !img->IsOpaque());
+      mesh.unlit = prim->m_d.m_addBlend; // See Render: drawn with the unshaded technique
+      mesh.keepOrder = !mesh.unlit && (mat->m_bOpacityActive || (img && !img->IsOpaque())); // Adding gives the same result in any order
    }
    if (meshes.empty())
       return;
@@ -956,13 +957,15 @@ void Primitive::PrepareSimplifiedMeshes(const vector<IEditable *> &parts)
       for (const vector<MeshSimplifier::Part *> &group : groups)
          pool.enqueue([&group]() { MeshSimplifier::SimplifyGroup(group, maxError); });
    }
-   size_t nBefore = 0, nAfter = 0;
+   size_t nBefore = 0, nAfter = 0, nVerticesBefore = 0, nVerticesAfter = 0;
    for (size_t i = 0; i < meshes.size(); i++)
    {
       const MeshSimplifier::Part &mesh = meshes[i];
       const size_t before = mesh.indexCount / 3, after = mesh.newIndices.empty() ? before : mesh.newIndices.size() / 3;
       nBefore += before;
       nAfter += after;
+      nVerticesBefore += mesh.vertexCount;
+      nVerticesAfter += mesh.newIndices.empty() ? mesh.vertexCount : mesh.newVertices.size();
       #ifndef QUEST_RELEASE
       if (before >= 5000)
       {
@@ -976,7 +979,7 @@ void Primitive::PrepareSimplifiedMeshes(const vector<IEditable *> &parts)
       primitives[i]->m_simplifiedVertices.assign(vertices, vertices + mesh.newVertices.size());
       primitives[i]->m_simplifiedIndices = mesh.newIndices;
    }
-   PLOGI << std::format("Simplified parts: {} detailed parts in {} groups, {} k -> {} k triangles ({} k in the whole table), in {:.1f} s", meshes.size(), nGroups, nBefore / 1000, nAfter / 1000, nTotal / 1000,
+   PLOGI << std::format("Simplified parts: {} detailed parts in {} groups, {} k -> {} k triangles ({} k in the whole table), {} k -> {} k vertices, in {:.1f} s", meshes.size(), nGroups, nBefore / 1000, nAfter / 1000, nTotal / 1000, nVerticesBefore / 1000, nVerticesAfter / 1000,
       static_cast<double>(usec() - start) * 1e-6);
 }
 
