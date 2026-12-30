@@ -36,6 +36,7 @@
 vector<HologramRoom::Instance> HologramRoom::s_instances;
 std::mutex HologramRoom::s_mutex;
 std::atomic<size_t> HologramRoom::s_drawnTriangles = 0;
+std::atomic<bool> HologramRoom::s_shown = false;
 
 namespace
 {
@@ -356,6 +357,7 @@ void HologramRoom::Render(Renderer* const renderer)
 {
    const std::lock_guard lock(s_mutex);
    m_player->m_vrDevice->SetSceneRange(s_instances.empty() ? 0.f : 15.f);
+   s_shown = !s_instances.empty();
    s_drawnTriangles = 0;
    if (s_instances.empty() || !IsSupported())
       return;
@@ -427,6 +429,10 @@ void HologramRoom::Render(Renderer* const renderer)
    }
 
    std::ranges::reverse(visible); // Transparent parts are drawn from the furthest
+   const std::shared_ptr<Sampler> environment = renderer->GetEnvironment();
+   const float surfaceLight = renderer->GetSurfaceLight(), envScale = renderer->GetEnvironmentScale();
+   const vec4 ambientRange = shader->GetVector(ShaderUniform::cAmbient_LightRange);
+   const float ambientOnly = 2.f * ambientRange.x; // Applied for each of the 2 lights, see material.sh
    int rank = 0;
    for (const Visible& item : visible)
    {
@@ -435,8 +441,8 @@ void HologramRoom::Render(Renderer* const renderer)
       const Hologram& hologram = *model.hologram;
       renderer->UpdateBasicShaderMatrix(GetPlacementMatrix(instance.placement));
       auto lamps = std::make_shared<vector<vec4>>(Shader::HologramUniformCount);
-      hologram.GetLamps(time, instance.grab.IsHolding() ? 1.7f : instance.pointed ? 1.35f : 1.f, reinterpret_cast<float*>(lamps->data()));
-      (*lamps)[Hologram::MaxLamps] = vec4(hologram.m_pull[instance.detail] * instance.placement.scale / VPUToMeters, 0.f, 0.f, 0.f);
+      hologram.GetLamps(time, instance.grab.IsHolding() ? 1.7f : instance.pointed ? 1.35f : 1.f, surfaceLight, reinterpret_cast<float*>(lamps->data()));
+      (*lamps)[Hologram::MaxLamps] = vec4(hologram.m_pull[instance.detail] * instance.placement.scale / VPUToMeters, ambientOnly, envScale, static_cast<float>(environment->GetHeight()));
       rd->m_hologramLamps = lamps;
       shader->SetVector(ShaderUniform::staticColor_Alpha, 1.f, 1.f, 1.f, 1.f);
       shader->SetTechnique(ShaderTechnique::unshaded_with_texture);
@@ -453,6 +459,7 @@ void HologramRoom::Render(Renderer* const renderer)
             continue;
          const bool isTransparent = pass == Hologram::Glow || pass == Hologram::Blend;
          rd->m_hologramPass = pass;
+         rd->m_hologramEnvironment = pass == Hologram::Metal ? environment : nullptr;
          rd->ResetRenderState();
          rd->SetRenderState(RenderState::CULLMODE, RenderState::CULL_NONE); // Machines are often modeled with single sided panels
          if (isTransparent)
@@ -473,6 +480,7 @@ void HologramRoom::Render(Renderer* const renderer)
          if (model.display)
          {
             rd->m_hologramPass = Hologram::Opaque;
+            rd->m_hologramEnvironment = nullptr;
             rd->ResetRenderState();
             rd->SetRenderState(RenderState::CULLMODE, RenderState::CULL_NONE);
             shader->SetTexture(ShaderUniform::tex_base_color, model.display.get(), false, SamplerFilter::SF_ANISOTROPIC, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP);
@@ -482,6 +490,7 @@ void HologramRoom::Render(Renderer* const renderer)
       rank++;
    }
    rd->m_hologramLamps = nullptr;
+   rd->m_hologramEnvironment = nullptr;
    rd->ResetRenderState();
    renderer->SetSpaceReference(PartGroupData::SpaceReference::SR_PLAYFIELD, true);
 }
@@ -604,8 +613,9 @@ void HologramRoom::StartRecording()
    m_parts.clear();
    m_images.clear();
    m_spots.clear();
+   m_colorChanges = m_imageChanges = 0;
    m_source = std::make_unique<HologramSource>();
-   m_source->name = table->m_title;
+   m_source->name = std::ranges::all_of(table->m_title, [](const char c) { return c == ' '; }) ? table->m_filename.stem().string() : table->m_title;
    m_captured = 0;
    m_sampleCount = 0;
    m_displayFrameId = ~0u;
@@ -708,7 +718,7 @@ float HologramRoom::GetLevel(const RecordedPart& recorded) const
       const float alpha = max(0.f, withLightmap(primitive->m_d.m_alpha) * 0.01f);
       if (recorded.additive)
          return alpha * alpha; // The color is already multiplied by the opacity, see Primitive::Render
-      const float unlit = clamp(primitive->m_d.m_disableLightingTop, 0.f, 5.f);
+      const float unlit = clamp(primitive->m_d.m_disableLightingTop, 0.f, 100.f);
       return min(alpha, 1.f) * (2.f * unlit + max(0.f, 1.f - unlit) * m_surfaceLight);
    }
    case PartKind::Flasher:
@@ -784,7 +794,34 @@ void HologramRoom::Sample()
 {
    for (RecordedPart& recorded : m_parts)
       if (recorded.kind == PartKind::Primitive || recorded.kind == PartKind::Flasher || recorded.kind == PartKind::Light)
+      {
          recorded.levels.push_back(GetLevel(recorded));
+         // Tables also change colors and images
+         COLORREF color, color2 = 0;
+         const string* image = nullptr;
+         if (recorded.kind == PartKind::Primitive)
+         {
+            const PrimitiveData& data = static_cast<Primitive*>(recorded.part)->m_d;
+            color = recorded.additive ? data.m_color : m_player->m_ptable->GetMaterial(data.m_szMaterial)->m_cBase;
+            image = &data.m_szImage;
+         }
+         else if (recorded.kind == PartKind::Flasher)
+         {
+            const FlasherData& data = static_cast<Flasher*>(recorded.part)->m_d;
+            color = data.m_color;
+            image = &data.m_szImageA;
+         }
+         else
+         {
+            const LightData& data = static_cast<Light*>(recorded.part)->m_d;
+            color = data.m_color;
+            color2 = data.m_color2;
+         }
+         if (recorded.colors.empty() || recorded.colors.back().color != color || recorded.colors.back().color2 != color2)
+            recorded.colors.push_back({ m_sampleCount, color, color2 });
+         if (image && (recorded.images.empty() || recorded.images.back().second != *image))
+            recorded.images.emplace_back(m_sampleCount, *image);
+      }
    SampleDisplay();
    m_sampleCount++;
 }
@@ -832,7 +869,7 @@ void HologramRoom::Update()
 
    case State::Building:
       if (showStatus)
-         Notify(std::format("Making the hologram: {} %. You can go on playing", static_cast<int>(100.f * m_progress)), 1500);
+         Notify(m_progress < 1.f ? std::format("Making the hologram: {} %. You can go on playing", static_cast<int>(100.f * m_progress)) : "Making the hologram: compressing its images, nearly done"s, 1500);
       if (m_built)
       {
          m_builder.join();
@@ -907,13 +944,13 @@ bool HologramRoom::Capture()
 }
 
 // How a part is drawn, from its material and its image
-static void SetLook(HologramSource::Part& target, const Material* const material, const Texture* const image, const float surfaceLight)
+static void SetLook(HologramSource::Part& target, const Material* const material, const Texture* const image, const float light)
 {
    const vec3 color = convertColor(material->m_cBase);
    target.color[0] = color.x;
    target.color[1] = color.y;
    target.color[2] = color.z;
-   target.light = surfaceLight;
+   target.light = light;
    target.shade = 0.5f;
    const bool hasAlpha = image != nullptr && !image->IsOpaque();
    if (material->m_bOpacityActive && material->m_fOpacity < 0.9f)
@@ -926,6 +963,60 @@ static void SetLook(HologramSource::Part& target, const Material* const material
    }
    else if (hasAlpha && (material->m_bOpacityActive || image->m_alphaTestValue >= 0.f))
       target.pass = Hologram::Cutout;
+   else if (material->m_type == Material::MaterialType::METAL && target.ambient)
+   {
+      target.pass = Hologram::Metal;
+      target.roughness = material->m_fRoughness;
+      target.ambient = false; // Uses the environment instead
+   }
+}
+
+// Adds the part, or one for each of its images when it is changed while recording
+void HologramRoom::AddParts(HologramSource::Part&& target, const RecordedPart& recorded)
+{
+   if (recorded.colors.size() > 1 && target.colors.empty())
+   {
+      target.colors.reserve(m_sampleCount * 3);
+      size_t change = 0;
+      for (size_t sample = 0; sample < m_sampleCount; sample++)
+      {
+         while (change + 1 < recorded.colors.size() && recorded.colors[change + 1].sample <= sample)
+            change++;
+         vec3 color = convertColor(recorded.colors[change].color);
+         if (recorded.kind == PartKind::Light)
+         {
+            const vec3 inner = convertColor(recorded.colors[change].color2);
+            color = vec3(0.5f * (color.x + inner.x), 0.5f * (color.y + inner.y), 0.5f * (color.z + inner.z));
+         }
+         target.colors.insert(target.colors.end(), { color.x, color.y, color.z });
+      }
+      target.color[0] = target.color[1] = target.color[2] = 1.f;
+      m_colorChanges++;
+   }
+   vector<string> names;
+   for (const auto& [sample, name] : recorded.images)
+      if (std::ranges::find(names, name) == names.end())
+         names.push_back(name);
+   if (names.size() < 2 || names.size() > 6 || target.levels.size() != m_sampleCount)
+   {
+      m_source->parts.push_back(std::move(target));
+      return;
+   }
+   m_imageChanges++;
+   for (const string& name : names)
+   {
+      HologramSource::Part copy = target;
+      copy.image = GetImage(m_player->m_ptable->GetImage(name));
+      size_t change = 0;
+      for (size_t sample = 0; sample < m_sampleCount; sample++)
+      {
+         while (change + 1 < recorded.images.size() && recorded.images[change + 1].first <= sample)
+            change++;
+         if (recorded.images[change].second != name)
+            copy.levels[sample] = 0.f;
+      }
+      m_source->parts.push_back(std::move(copy));
+   }
 }
 
 void HologramRoom::CapturePart(RecordedPart& recorded)
@@ -980,12 +1071,19 @@ void HologramRoom::CapturePart(RecordedPart& recorded)
          if (average <= 0.f)
             return;
          const Material* const material = table->GetMaterial(primitive->m_d.m_szMaterial);
+         // Only lit by the room: keep how much it is, and not how bright the room was
+         const float peak = *std::ranges::max_element(target.levels), room = max(m_surfaceLight, 0.0001f);
+         target.ambient = primitive->m_d.m_disableLightingTop < 0.02f && peak <= 1.05f * room;
+         const float light = target.ambient ? average / room : average;
+         if (target.ambient)
+            for (float& level : target.levels)
+               level /= room;
          if (material->m_bOpacityActive && material->m_fOpacity < 0.9f)
          {
             // Here the level is the opacity, and not the brightness
             for (float& level : target.levels)
                level = level > 0.f ? 1.f : 0.f;
-            SetLook(target, material, image, average);
+            SetLook(target, material, image, light);
          }
          else
             SetLook(target, material, image, 1.f); // The brightness is in the levels
@@ -1000,7 +1098,7 @@ void HologramRoom::CapturePart(RecordedPart& recorded)
       target.indices = mesh.m_indices.data();
       target.indexCount = mesh.NumIndices();
       target.world = ToArray(matrix * toHologram);
-      m_source->parts.push_back(std::move(target));
+      AddParts(std::move(target), recorded);
       break;
    }
 
@@ -1063,7 +1161,7 @@ void HologramRoom::CapturePart(RecordedPart& recorded)
       const Matrix3D matrix = Matrix3D::MatrixTranslate(-center.x, -center.y, 0.f) * Matrix3D::MatrixRotateZ(ANGTORAD(data.m_rotZ)) * Matrix3D::MatrixRotateY(ANGTORAD(data.m_rotY))
          * Matrix3D::MatrixRotateX(ANGTORAD(data.m_rotX)) * Matrix3D::MatrixTranslate(center.x, center.y, data.m_height);
       target.world = ToArray(matrix * toHologram);
-      m_source->parts.push_back(std::move(target));
+      AddParts(std::move(target), recorded);
       break;
    }
 
@@ -1077,7 +1175,8 @@ void HologramRoom::CapturePart(RecordedPart& recorded)
       if (outline.size() < 3)
          return;
       const LightData& data = light->m_d;
-      const vec3 inner = convertColor(data.m_color2), outer = convertColor(data.m_color);
+      const bool isWhite = recorded.colors.size() > 1; // The color is then given for each sample
+      const vec3 inner = isWhite ? vec3(1.f, 1.f, 1.f) : convertColor(data.m_color2), outer = isWhite ? vec3(1.f, 1.f, 1.f) : convertColor(data.m_color);
       const float falloff = max(data.m_falloff, 0.1f), power = max(data.m_falloff_power, 0.01f);
       // Same as the shaders of lights: the color goes from the one of the center to the one of the border
       const auto getColor = [inner, outer, power](const float distance)
@@ -1107,7 +1206,7 @@ void HologramRoom::CapturePart(RecordedPart& recorded)
             target.light = 0.3f;
          }
          // The same spot is used by all the lights of this color
-         const std::array<int, 7> key { static_cast<int>(data.m_color), static_cast<int>(data.m_color2), static_cast<int>(power * 100.f), 0, 0, 0, 0 };
+         const std::array<int, 7> key { isWhite ? 0 : static_cast<int>(data.m_color), isWhite ? 0 : static_cast<int>(data.m_color2), static_cast<int>(power * 100.f), isWhite ? 1 : 0, 0, 0, 0 };
          const auto it = m_spots.find(key);
          if (it != m_spots.end())
             target.image = it->second;
@@ -1203,7 +1302,7 @@ void HologramRoom::CapturePart(RecordedPart& recorded)
          target.ownVertices.insert(target.ownVertices.end(), { v.x, v.y, light->m_surfaceHeight + 0.5f, 0.f, 0.f, 1.f, clamp((v.x - u0) / uSize, 0.f, 1.f), clamp((v.y - v0) / vSize, 0.f, 1.f) });
       target.ownIndices.assign(triangles.begin(), triangles.end());
       target.world = ToArray(toHologram);
-      m_source->parts.push_back(std::move(target));
+      AddParts(std::move(target), recorded);
       break;
    }
    }
@@ -1262,7 +1361,8 @@ void HologramRoom::CaptureShape(IEditable* const part)
       HologramSource::Part target;
       target.name = part->GetName();
       Texture* const texture = table->GetImage(imageName);
-      SetLook(target, material, texture, m_surfaceLight);
+      target.ambient = true;
+      SetLook(target, material, texture, 1.f);
       target.image = GetImage(texture);
       const float* const data = reinterpret_cast<const float*>(vertices.data());
       target.ownVertices.assign(data, data + vertices.size() * 8);
@@ -1305,6 +1405,7 @@ void HologramRoom::Build()
    std::filesystem::create_directories(GetFolder(), ec);
    m_builtPath = GetFolder() / m_player->m_ptable->m_filename.stem();
    m_builtPath += ".hologram";
+   PLOGI << std::format("Hologram: {} parts, {} of them changing their color and {} their image, room light {:.2f}", m_source->parts.size(), m_colorChanges, m_imageChanges, m_surfaceLight);
    m_builder = std::thread(
       [this]()
       {

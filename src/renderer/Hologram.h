@@ -34,6 +34,7 @@ public:
    enum Pass
    {
       Opaque,
+      Metal, // Reflects the environment. 'pull' holds the direction of the surface, and 'light' both its roughness and its brightness (see vs_hologram.sc)
       Cutout, // Either opaque or fully transparent, depending on the image
       Glow, // Light which also amplifies what is under it, so that the color of an insert or of the playfield is kept (same formula as the lights of the player)
       Blend, // Transparent, or light which is added
@@ -58,7 +59,8 @@ public:
       float r = 1.f, g = 1.f, b = 1.f;
       bool additive = false; // Otherwise the level is also the opacity
       float modulate = 0.f; // For Glow: part of the light which amplifies what is under it, instead of being added
-      std::vector<uint8_t> levels; // For each sample, 255 being the highest one
+      bool ambient = false; // Only lit by the room, whose brightness is then applied
+      std::vector<uint8_t> levels; // For each sample, either a level or a color. Square root of the value, 255 being the highest one
    };
 
    struct Display // Score display
@@ -88,7 +90,7 @@ public:
 
    bool Save(const std::filesystem::path& path) const;
    static std::shared_ptr<Hologram> Load(const std::filesystem::path& path);
-   static std::string LoadName(const std::filesystem::path& path); // Only the name, empty if this is not a hologram
+   static std::string LoadName(const std::filesystem::path& path); // Only the name, empty if this is not a hologram which can be used
 
    size_t GetTriangleCount(const Detail detail) const
    {
@@ -99,7 +101,7 @@ public:
    }
 
    // Color and opacity of each lamp at a given time, 'values' being an array of 4 floats for each of the MaxLamps
-   void GetLamps(double seconds, float brightness, float* values) const;
+   void GetLamps(double seconds, float brightness, float ambient, float* values) const;
 };
 
 // What is needed to make a hologram. The meshes are read while it is built
@@ -133,6 +135,9 @@ struct HologramSource
       float shade = 0.f; // Part of the brightness which depends on the direction of the surface
       float detail = 1.f; // Relative resolution of the image
       std::vector<float> levels; // For each sample, or empty if constant
+      std::vector<float> colors; // 3 values for each sample when the color changes, replacing 'color'
+      bool ambient = false; // See Hologram::Lamp
+      float roughness = 0.f; // For Metal, as in materials: 0 is rough, 1 is a mirror
    };
 
    std::string name;

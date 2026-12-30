@@ -1579,7 +1579,7 @@ void Shader::LoadGroupedPrograms(const bgfx::EmbeddedShader* embeddedShaders)
    {
       const auto load = [this](const int pass, const uint8_t* fsData, const uint32_t fsSize)
       {
-         const bgfx::ShaderHandle vsh = bgfx::createShader(bgfx::makeRef(vs_hologram_st_spv, sizeof(vs_hologram_st_spv)));
+         const bgfx::ShaderHandle vsh = bgfx::createShader(pass == 1 ? bgfx::makeRef(vs_hologram_metal_st_spv, sizeof(vs_hologram_metal_st_spv)) : bgfx::makeRef(vs_hologram_st_spv, sizeof(vs_hologram_st_spv)));
          const bgfx::ShaderHandle fsh = bgfx::createShader(bgfx::makeRef(fsData, fsSize));
          if (bgfx::isValid(vsh) && bgfx::isValid(fsh))
             m_hologramPrograms[pass] = bgfx::createProgram(vsh, fsh, true);
@@ -1589,9 +1589,10 @@ void Shader::LoadGroupedPrograms(const bgfx::EmbeddedShader* embeddedShaders)
          }
       };
       load(0, fs_hologram_opaque_st_spv, sizeof(fs_hologram_opaque_st_spv));
-      load(1, fs_hologram_cutout_st_spv, sizeof(fs_hologram_cutout_st_spv));
-      load(2, fs_hologram_glow_st_spv, sizeof(fs_hologram_glow_st_spv));
-      load(3, fs_hologram_blend_st_spv, sizeof(fs_hologram_blend_st_spv));
+      load(1, fs_hologram_metal_st_spv, sizeof(fs_hologram_metal_st_spv));
+      load(2, fs_hologram_cutout_st_spv, sizeof(fs_hologram_cutout_st_spv));
+      load(3, fs_hologram_glow_st_spv, sizeof(fs_hologram_glow_st_spv));
+      load(4, fs_hologram_blend_st_spv, sizeof(fs_hologram_blend_st_spv));
       m_hologramUniform = bgfx::createUniform("hologramLamps", bgfx::UniformType::Vec4, HologramUniformCount);
    }
    else if (m_shaderId == LIGHT_SHADER)

@@ -26,6 +26,7 @@ void RenderCommand::Clear()
    m_mb = nullptr;
    #if defined(ENABLE_BGFX)
    m_hologramLamps = nullptr;
+   m_hologramEnvironment = nullptr;
    #endif
 }
 
@@ -276,6 +277,8 @@ void RenderCommand::Execute(const int nInstances, const bool log)
             if (m_hologramLamps)
             {
                bgfx::setUniform(m_shader->GetHologramUniform(), m_hologramLamps->data(), static_cast<uint16_t>(m_hologramLamps->size()));
+               if (m_hologramEnvironment)
+                  bgfx::setTexture(1, m_shader->GetCoreUniform(ShaderUniform::tex_env), m_hologramEnvironment->GetCoreTexture(true), BGFX_SAMPLER_V_CLAMP);
                bgfx::submit(m_rd->m_activeViewId, m_shader->GetHologramProgram(m_hologramPass));
             }
             else
@@ -507,6 +510,7 @@ void RenderCommand::SetDrawMesh(
    #if defined(ENABLE_BGFX)
    m_hologramLamps = m_rd->m_hologramLamps;
    m_hologramPass = m_rd->m_hologramPass;
+   m_hologramEnvironment = m_rd->m_hologramEnvironment;
    #endif
 }
 

@@ -1919,7 +1919,12 @@ void Renderer::RenderItem(IEditable* const editable, bool isNoBackdrop)
       return;
 
    // The VR room of the table is not rendered when hidden by the user, and in mixed reality where it would hide the real room
-   if ((m_vrApplyColorKey || g_pplayer->m_vrHideRoom) && g_pplayer->IsVRRoomPart(editable))
+   #if defined(ENABLE_XR) && defined(ENABLE_BGFX)
+   const bool hideRoom = m_vrApplyColorKey || g_pplayer->m_vrHideRoom || HologramRoom::IsShown(); // Also when there are other tables in the room
+   #else
+   const bool hideRoom = m_vrApplyColorKey || g_pplayer->m_vrHideRoom;
+   #endif
+   if (hideRoom && g_pplayer->IsVRRoomPart(editable))
       return;
 
    const PartGroupData::SpaceReference spaceReference = editable->GetPartGroup() ? editable->GetPartGroup()->GetReferenceSpace() : PartGroupData::SpaceReference::SR_PLAYFIELD;

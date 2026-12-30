@@ -14,9 +14,11 @@ class HologramPage final : public InGameUIPage
 {
 public:
    HologramPage();
+   void Render(float elapsedS) override;
 
 private:
    void BuildPage() override;
+   bool m_wasBusy = false;
 };
 
 }

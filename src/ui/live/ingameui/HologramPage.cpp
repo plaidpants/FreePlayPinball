@@ -16,6 +16,14 @@ HologramPage::HologramPage()
 {
 }
 
+void HologramPage::Render(const float elapsedS)
+{
+   // The new hologram can be added as soon as it is ready
+   if (m_player->m_holograms && m_player->m_holograms->IsBusy() != m_wasBusy)
+      RequestRebuild();
+   InGameUIPage::Render(elapsedS);
+}
+
 void HologramPage::BuildPage()
 {
    HologramRoom* const room = m_player->m_holograms.get();
@@ -25,9 +33,10 @@ void HologramPage::BuildPage()
       return;
    }
 
+   m_wasBusy = room->IsBusy();
    AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Header, "This table"s));
    if (room->IsBusy())
-      AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Info, "A hologram is being made"s));
+      AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Info, "A hologram is being made: it is added to the list below when it is ready"s));
    else
       AddItem(std::make_unique<InGameUIItem>("Record Hologram"s,
          std::format("Select to record the lamps and the display of this table for {:.0f} seconds, without the sound.\nDo it when no game is started. It replaces the previous recording of this table", HologramRoom::RecordingLength),
@@ -40,7 +49,7 @@ void HologramPage::BuildPage()
    AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Header, "Add to the room"s));
    const vector<HologramRoom::Recording> recordings = HologramRoom::GetRecordings();
    if (recordings.empty())
-      AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Info, HologramRoom::HasOldRecordings() ? "Recordings made with the first test version can not be used anymore: record them again"s : "Nothing was recorded yet"s));
+      AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Info, HologramRoom::HasOldRecordings() ? "Recordings made with a previous test version can not be used anymore: record them again"s : "Nothing was recorded yet"s));
    for (const HologramRoom::Recording& recording : recordings)
       AddItem(std::make_unique<InGameUIItem>("Add "s + recording.name, "Select to add a hologram of this table beside the ones which are there. You can add several of them"s,
          [this, room, path = recording.path]()

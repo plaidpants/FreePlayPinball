@@ -25,6 +25,7 @@ public:
    ~HologramRoom();
 
    static bool IsSupported();
+   static bool IsShown() { return s_shown; } // At least one copy in the room
 
    static constexpr float RecordingLength = 30.f; // Seconds
    void Record(); // The table which is played
@@ -75,6 +76,7 @@ private:
    static vector<Instance> s_instances;
    static std::mutex s_mutex; // Of the list and of the placements
    static std::atomic<size_t> s_drawnTriangles;
+   static std::atomic<bool> s_shown;
 
    enum class State
    {
@@ -99,6 +101,13 @@ private:
       Light* lightmap = nullptr;
       bool additive = false;
       vector<float> levels;
+      struct Color
+      {
+         size_t sample;
+         COLORREF color, color2;
+      };
+      vector<Color> colors; // Each time they change
+      vector<std::pair<size_t, string>> images;
    };
 
    void StartRecording();
@@ -108,6 +117,8 @@ private:
    bool Capture(); // Returns true when everything was captured
    void CapturePart(RecordedPart& recorded);
    void CaptureShape(IEditable* part);
+   void AddParts(HologramSource::Part&& target, const RecordedPart& recorded);
+   int m_colorChanges = 0, m_imageChanges = 0;
    int GetImage(class Texture* texture);
    void Build();
    void Notify(const string& message, int lengthMs);

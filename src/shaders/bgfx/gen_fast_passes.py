@@ -15,6 +15,8 @@ for array, source, kind, defines in (
         ('fs_pp_tonemap_agx_fxaa_st_spv', 'fs_pp_tonemap.sc', 'fragment', ';FXAA;AGX;NOAO;FILTER;RGB'),
         ('fs_pp_tonemap_agx_punchy_fxaa_st_spv', 'fs_pp_tonemap.sc', 'fragment', ';FXAA;AGX_PUNCHY;NOAO;FILTER;RGB'),
         ('vs_hologram_st_spv', 'vs_hologram.sc', 'vertex', ''),
+        ('vs_hologram_metal_st_spv', 'vs_hologram.sc', 'vertex', ';METAL'),
+        ('fs_hologram_metal_st_spv', 'fs_hologram.sc', 'fragment', ';METAL'),
         ('fs_hologram_opaque_st_spv', 'fs_hologram.sc', 'fragment', ''),
         ('fs_hologram_cutout_st_spv', 'fs_hologram.sc', 'fragment', ';CUTOUT'),
         ('fs_hologram_glow_st_spv', 'fs_hologram.sc', 'fragment', ';GLOW'),

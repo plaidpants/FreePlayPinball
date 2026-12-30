@@ -3589,6 +3589,7 @@ void Player::IdentifyVRBackglassArtwork()
 
 // Mixed reality only shows the machine: a part belongs to the VR room when it is placed in the room space reference, or when it lies entirely
 // outside of the machine (walls, floor, ceiling, furniture of the tables which build their room from plain playfield space parts).
+// The same goes for the signs which stand beside the machine: logos, neon lights...
 bool Player::IsVRRoomPart(const IEditable *editable)
 {
    if (!m_vrRoomPartsValid)
@@ -3601,6 +3602,8 @@ bool Player::IsVRRoomPart(const IEditable *editable)
       const float minY = m_ptable->m_top - 1.2f * width, maxY = m_ptable->m_bottom + 0.6f * width;
       const float minZ = -1.5f * m_ptable->m_groundToLockbarHeight, maxZ = m_ptable->m_glassTopHeight + 1.6f * width;
       vector<Vertex3Ds> bounds;
+      string signs;
+      int nSigns = 0;
       for (IEditable *const part : m_ptable->GetParts())
       {
          if (part->GetPartGroup() && part->GetPartGroup()->GetReferenceSpace() == PartGroupData::SpaceReference::SR_ROOM)
@@ -3609,16 +3612,54 @@ bool Player::IsVRRoomPart(const IEditable *editable)
             continue;
          }
          bounds.clear();
-         part->GetBoundingVertices(bounds, nullptr);
+         if (part->GetItemType() == ItemTypeEnum::eItemFlasher)
+         {
+            // Flashers do not report bounding vertices
+            const Flasher *const flasher = static_cast<Flasher *>(part);
+            if (flasher->m_d.m_renderMode != FlasherData::FLASHER || part->m_desktopBackdrop)
+               continue;
+            const Vertex2D &center = flasher->m_curve.GetCenter();
+            const Matrix3D transform = Matrix3D::MatrixTranslate(-center.x, -center.y, 0.f)
+               * (((Matrix3D::MatrixRotateZ(ANGTORAD(flasher->m_d.m_rotZ)) * Matrix3D::MatrixRotateY(ANGTORAD(flasher->m_d.m_rotY)))
+                  * Matrix3D::MatrixRotateX(ANGTORAD(flasher->m_d.m_rotX))) * Matrix3D::MatrixTranslate(center.x, center.y, flasher->m_d.m_height));
+            const Vertex2D &lo = flasher->m_curve.GetMinBound(), &hi = flasher->m_curve.GetMaxBound();
+            for (Vertex3Ds corner : { Vertex3Ds(lo.x, lo.y, 0.f), Vertex3Ds(lo.x, hi.y, 0.f), Vertex3Ds(hi.x, hi.y, 0.f), Vertex3Ds(hi.x, lo.y, 0.f) })
+            {
+               transform.MultiplyVector(corner);
+               bounds.push_back(corner);
+            }
+         }
+         else
+            part->GetBoundingVertices(bounds, nullptr);
          if (bounds.empty())
             continue;
+         {
+            // Beside the machine: most of the part is further than the sides of the cabinet, or of the backbox which is wider
+            float lowX = FLT_MAX, highX = -FLT_MAX, highY = -FLT_MAX;
+            for (const Vertex3Ds &v : bounds)
+            {
+               lowX = min(lowX, v.x);
+               highX = max(highX, v.x);
+               highY = max(highY, v.y);
+            }
+            const float margin = (highY < m_ptable->m_top + 0.05f * (m_ptable->m_bottom - m_ptable->m_top) ? 0.32f : 0.16f) * width;
+            const float size = max(highX - lowX, 0.1f);
+            const float beside = max(highX - max(lowX, m_ptable->m_right + margin), min(highX, m_ptable->m_left - margin) - lowX);
+            if (beside > 0.7f * size)
+            {
+               m_vrRoomParts.insert(part);
+               if (nSigns++ < 12)
+                  signs += (signs.empty() ? "" : ", ") + part->GetName();
+               continue;
+            }
+         }
          bool inside = false;
          for (const Vertex3Ds &v : bounds)
             inside |= (minX <= v.x) && (v.x <= maxX) && (minY <= v.y) && (v.y <= maxY) && (minZ <= v.z) && (v.z <= maxZ);
          if (!inside)
             m_vrRoomParts.insert(part);
       }
-      PLOGI << "Mixed reality: hiding " << m_vrRoomParts.size() << " VR room parts";
+      PLOGI << "Mixed reality: hiding " << m_vrRoomParts.size() << " VR room parts, " << nSigns << " of them beside the machine: " << signs;
    }
    return m_vrRoomParts.contains(editable);
 }
