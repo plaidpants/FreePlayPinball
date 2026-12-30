@@ -606,7 +606,7 @@ private:
    void LoadGroupedPrograms(const bgfx::EmbeddedShader* embeddedShaders);
    bgfx::ProgramHandle m_lightBatchProgram = BGFX_INVALID_HANDLE; // Draws several bulb lights at once (standalone headsets only)
    bgfx::UniformHandle m_lightBatchUniform = BGFX_INVALID_HANDLE;
-   bgfx::ProgramHandle m_hologramPrograms[3] = { BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE }; // For each pass of Hologram
+   bgfx::ProgramHandle m_hologramPrograms[4] = { BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE }; // For each pass of Hologram
    bgfx::UniformHandle m_hologramUniform = BGFX_INVALID_HANDLE;
    bgfx::UniformHandle m_uniformHandles[static_cast<unsigned int>(ShaderTechnique::COUNT)];
 
@@ -617,7 +617,7 @@ public:
    bgfx::ProgramHandle GetCore() const;
    static constexpr unsigned int MaxLightBatch = 32; // See fs_light_batch.sc
    static constexpr unsigned int HologramUniformCount = 129; // See vs_hologram.sc
-   bool HasHologramPrograms() const { return bgfx::isValid(m_hologramPrograms[0]) && bgfx::isValid(m_hologramPrograms[1]) && bgfx::isValid(m_hologramPrograms[2]); }
+   bool HasHologramPrograms() const { return bgfx::isValid(m_hologramPrograms[0]) && bgfx::isValid(m_hologramPrograms[1]) && bgfx::isValid(m_hologramPrograms[2]) && bgfx::isValid(m_hologramPrograms[3]); }
    bgfx::ProgramHandle GetHologramProgram(const int pass) const { return m_hologramPrograms[pass]; }
    bgfx::UniformHandle GetHologramUniform() const { return m_hologramUniform; }
    bgfx::ProgramHandle GetLightBatchProgram() const { return m_lightBatchProgram; }

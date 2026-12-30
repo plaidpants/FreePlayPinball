@@ -1590,7 +1590,8 @@ void Shader::LoadGroupedPrograms(const bgfx::EmbeddedShader* embeddedShaders)
       };
       load(0, fs_hologram_opaque_st_spv, sizeof(fs_hologram_opaque_st_spv));
       load(1, fs_hologram_cutout_st_spv, sizeof(fs_hologram_cutout_st_spv));
-      load(2, fs_hologram_blend_st_spv, sizeof(fs_hologram_blend_st_spv));
+      load(2, fs_hologram_glow_st_spv, sizeof(fs_hologram_glow_st_spv));
+      load(3, fs_hologram_blend_st_spv, sizeof(fs_hologram_blend_st_spv));
       m_hologramUniform = bgfx::createUniform("hologramLamps", bgfx::UniformType::Vec4, HologramUniformCount);
    }
    else if (m_shaderId == LIGHT_SHADER)

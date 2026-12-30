@@ -40,7 +40,7 @@ void HologramPage::BuildPage()
    AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Header, "Add to the room"s));
    const vector<HologramRoom::Recording> recordings = HologramRoom::GetRecordings();
    if (recordings.empty())
-      AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Info, "Nothing was recorded yet"s));
+      AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Info, HologramRoom::HasOldRecordings() ? "Recordings made with the first test version can not be used anymore: record them again"s : "Nothing was recorded yet"s));
    for (const HologramRoom::Recording& recording : recordings)
       AddItem(std::make_unique<InGameUIItem>("Add "s + recording.name, "Select to add a hologram of this table beside the ones which are there. You can add several of them"s,
          [this, room, path = recording.path]()
@@ -51,7 +51,7 @@ void HologramPage::BuildPage()
 
    if (const size_t count = HologramRoom::GetCount(); count > 0)
    {
-      AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Header, std::format("In the room: {} ({} thousand triangles)", count, HologramRoom::GetTriangleCount() / 1000)));
+      AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Header, std::format("In the room: {}", count)));
       AddItem(std::make_unique<InGameUIItem>("Move"s, "Select, then point at a hologram and hold a grip to move and turn it, or both to change its size.\nThe table is moved in the same way. Open the menu again to finish"s,
          [this]()
          {

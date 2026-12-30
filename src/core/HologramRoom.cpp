@@ -35,6 +35,7 @@
 
 vector<HologramRoom::Instance> HologramRoom::s_instances;
 std::mutex HologramRoom::s_mutex;
+std::atomic<size_t> HologramRoom::s_drawnTriangles = 0;
 
 namespace
 {
@@ -63,6 +64,18 @@ std::array<float, 12> ToArray(const Matrix3D& m)
       for (int j = 0; j < 3; j++)
          result[i * 3 + j] = m.m[i][j];
    return result;
+}
+
+uint8_t ToSRGB(const float value)
+{
+   const float v = value > 0.f ? min(value, 1.f) : 0.f;
+   return static_cast<uint8_t>((v <= 0.0031308f ? 12.92f * v : 1.055f * powf(v, 1.f / 2.4f) - 0.055f) * 255.f + 0.5f);
+}
+
+float FromSRGB(const uint8_t value)
+{
+   const float v = static_cast<float>(value) / 255.f;
+   return v <= 0.04045f ? v / 12.92f : powf((v + 0.055f) / 1.055f, 2.4f);
 }
 
 bool Decode(const BaseTexture& bitmap, std::vector<uint8_t>& pixels, unsigned int& width, unsigned int& height, float& range)
@@ -171,19 +184,19 @@ vector<HologramRoom::Recording> HologramRoom::GetRecordings()
    return recordings;
 }
 
+bool HologramRoom::HasOldRecordings()
+{
+   std::error_code ec;
+   for (const auto& entry : std::filesystem::directory_iterator(GetFolder(), ec))
+      if (entry.path().extension() == ".hologram" && Hologram::LoadName(entry.path()).empty())
+         return true;
+   return false;
+}
+
 size_t HologramRoom::GetCount()
 {
    const std::lock_guard lock(s_mutex);
    return s_instances.size();
-}
-
-size_t HologramRoom::GetTriangleCount()
-{
-   const std::lock_guard lock(s_mutex);
-   size_t count = 0;
-   for (const Instance& instance : s_instances)
-      count += instance.model->hologram->m_indices.size() / 3;
-   return count;
 }
 
 bool HologramRoom::Add(const std::filesystem::path& path)
@@ -299,7 +312,7 @@ bool HologramRoom::Model::Setup(Renderer* const renderer)
       Hologram::Vertex corners[4];
       constexpr float uv[4][2] = { { 0.f, 0.f }, { 0.f, 1.f }, { 1.f, 1.f }, { 1.f, 0.f } };
       for (int i = 0; i < 4; i++)
-         corners[i] = { source.corners[i * 3], source.corners[i * 3 + 1], source.corners[i * 3 + 2], 0.f, 1.3f, 0.004f, uv[i][0], uv[i][1] };
+         corners[i] = { source.corners[i * 3], source.corners[i * 3 + 1], source.corners[i * 3 + 2], 0.f, 1.3f, 1.f, uv[i][0], uv[i][1] };
       displayMesh = createMesh("Hologram.Display"s, corners, 4, { 0, 1, 2, 0, 2, 3 });
    }
    mesh = createMesh("Hologram"s, hologram->m_vertices.data(), hologram->m_vertices.size(), hologram->m_indices);
@@ -319,10 +332,14 @@ void HologramRoom::Model::UpdateDisplay(const size_t sample)
    vector<uint32_t> pixels(static_cast<size_t>(width) * height);
    const uint8_t* from = source.GetFrame(sample);
    constexpr unsigned int mask[4] = { 70, 255, 255, 70 };
+   unsigned int tint[3];
+   const float peak = max(max(source.tint[0], source.tint[1]), max(source.tint[2], 0.001f));
+   for (int i = 0; i < 3; i++)
+      tint[i] = static_cast<unsigned int>(powf(clamp(source.tint[i] / peak, 0.f, 1.f), 1.f / 2.2f) * 255.f + 0.5f);
    for (unsigned int y = 0; y < source.height; y++)
       for (unsigned int x = 0; x < source.width; x++, from += source.channels)
       {
-         const unsigned int color[3] = { from[0], source.channels == 3 ? from[1] : from[0] * 150u / 255u, source.channels == 3 ? from[2] : from[0] * 40u / 255u };
+         const unsigned int color[3] = { source.channels == 3 ? from[0] : from[0] * tint[0] / 255u, source.channels == 3 ? from[1] : from[0] * tint[1] / 255u, source.channels == 3 ? from[2] : from[0] * tint[2] / 255u };
          for (unsigned int dy = 0; dy < dot; dy++)
             for (unsigned int dx = 0; dx < dot; dx++)
             {
@@ -339,15 +356,22 @@ void HologramRoom::Render(Renderer* const renderer)
 {
    const std::lock_guard lock(s_mutex);
    m_player->m_vrDevice->SetSceneRange(s_instances.empty() ? 0.f : 15.f);
+   s_drawnTriangles = 0;
    if (s_instances.empty() || !IsSupported())
       return;
    RenderDevice* const rd = renderer->m_renderDevice;
    Shader* const shader = rd->m_basicShader;
    const double time = static_cast<double>(usec()) * 1e-6;
 
+   struct Visible
+   {
+      Instance* instance;
+      float distance; // Meters, at real size
+      float angle; // From the direction the head is looking to, in degrees
+   };
    renderer->SetTrackingReference();
-   vector<std::pair<float, const Instance*>> visible;
-   for (const Instance& instance : s_instances)
+   vector<Visible> visible;
+   for (Instance& instance : s_instances)
    {
       if (!instance.model->Setup(renderer))
          continue;
@@ -355,7 +379,6 @@ void HologramRoom::Render(Renderer* const renderer)
       const Hologram& hologram = *instance.model->hologram;
       renderer->UpdateBasicShaderMatrix(GetPlacementMatrix(instance.placement));
       bool isVisible = false;
-      float distance = 0.f;
       for (int eye = 0; eye < rd->m_nEyes; eye++)
       {
          const Matrix3D& mvp = renderer->GetMVP().GetModelViewProj(eye);
@@ -369,46 +392,79 @@ void HologramRoom::Render(Renderer* const renderer)
             outside &= (xp < -wp ? 0x01 : 0) | (xp > wp ? 0x02 : 0) | (yp < -wp ? 0x04 : 0) | (yp > wp ? 0x08 : 0) | (wp <= 0.f ? 0x10 : 0);
          }
          isVisible |= outside == 0;
-         distance = mvp._44 + mvp._24; // 1 meter above the floor
       }
-      if (isVisible)
-         visible.emplace_back(distance, &instance);
+      if (!isVisible)
+      {
+         instance.detail = Hologram::Far; // So that nothing changes in front of the player: the best one is used again as soon as it is looked at
+         continue;
+      }
+      // From the place where it is the most detailed: the middle of the playfield
+      const Vertex3Ds center = renderer->GetMVP().GetModelView(0).MultiplyVectorNoPerspective({ 0.f, 1.f, 0.f });
+      const float distance = sqrtf(center.x * center.x + center.y * center.y + center.z * center.z) * VPUToMeters / instance.placement.scale;
+      visible.push_back({ &instance, distance, RADTOANG(atan2f(sqrtf(center.x * center.x + center.y * center.y), -center.z)) });
    }
-   std::ranges::sort(visible, [](const auto& a, const auto& b) { return a.first > b.first; }); // Transparent parts are drawn from the furthest
 
-   int rank = 0;
-   for (const auto& [distance, instance] : visible)
+   // Level of detail: the best one is only used for the closest ones which are looked at. When playing, these are not the holograms, so they do not cost much
+   std::ranges::sort(visible, [](const Visible& a, const Visible& b) { return a.distance < b.distance; });
+   size_t nearCount = 0, budget = 700000;
+   for (const Visible& item : visible)
    {
-      Model& model = *instance->model;
+      Hologram::Detail& detail = item.instance->detail;
+      const Hologram& hologram = *item.instance->model->hologram;
+      // Margins avoid going back and forth between two levels
+      const float nearDistance = detail == Hologram::Near ? 3.f : 2.6f, mediumDistance = detail == Hologram::Far ? 5.f : 5.6f, nearAngle = detail == Hologram::Near ? 50.f : 44.f;
+      const auto fits = [&](const Hologram::Detail wanted) { return hologram.GetTriangleCount(wanted) <= budget; };
+      if (item.distance < nearDistance && item.angle < nearAngle && nearCount < 2 && fits(Hologram::Near))
+      {
+         detail = Hologram::Near;
+         nearCount++;
+      }
+      else
+         detail = item.distance < mediumDistance && fits(Hologram::Medium) ? Hologram::Medium : Hologram::Far;
+      const size_t count = hologram.GetTriangleCount(detail);
+      budget -= min(budget, count);
+      s_drawnTriangles += count;
+   }
+
+   std::ranges::reverse(visible); // Transparent parts are drawn from the furthest
+   int rank = 0;
+   for (const Visible& item : visible)
+   {
+      const Instance& instance = *item.instance;
+      Model& model = *instance.model;
       const Hologram& hologram = *model.hologram;
-      renderer->UpdateBasicShaderMatrix(GetPlacementMatrix(instance->placement));
+      renderer->UpdateBasicShaderMatrix(GetPlacementMatrix(instance.placement));
       auto lamps = std::make_shared<vector<vec4>>(Shader::HologramUniformCount);
-      hologram.GetLamps(time, instance->grab.IsHolding() ? 1.7f : instance->pointed ? 1.35f : 1.f, reinterpret_cast<float*>(lamps->data()));
-      (*lamps)[Hologram::MaxLamps] = vec4(1.f / VPUToMeters, 0.f, 0.f, 0.f);
+      hologram.GetLamps(time, instance.grab.IsHolding() ? 1.7f : instance.pointed ? 1.35f : 1.f, reinterpret_cast<float*>(lamps->data()));
+      (*lamps)[Hologram::MaxLamps] = vec4(hologram.m_pull[instance.detail] * instance.placement.scale / VPUToMeters, 0.f, 0.f, 0.f);
       rd->m_hologramLamps = lamps;
       shader->SetVector(ShaderUniform::staticColor_Alpha, 1.f, 1.f, 1.f, 1.f);
       shader->SetTechnique(ShaderTechnique::unshaded_with_texture);
-      shader->SetTexture(ShaderUniform::tex_base_color, model.atlas.get(), false, SamplerFilter::SF_TRILINEAR, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP);
+      shader->SetTexture(ShaderUniform::tex_base_color, model.atlas.get(), false, instance.detail == Hologram::Near ? SamplerFilter::SF_ANISOTROPIC : SamplerFilter::SF_TRILINEAR, SamplerAddressMode::SA_CLAMP,
+         SamplerAddressMode::SA_CLAMP);
       static constexpr Vertex3Ds pos { 0.f, 0.f, 0.f };
       uint32_t start = 0;
+      for (int detail = 0; detail < instance.detail; detail++)
+         start = std::accumulate(hologram.m_indexCount[detail].begin(), hologram.m_indexCount[detail].end(), start);
       for (int pass = 0; pass < Hologram::PassCount; pass++)
       {
-         const uint32_t count = hologram.m_indexCount[pass];
+         const uint32_t count = hologram.m_indexCount[instance.detail][pass];
          if (count == 0)
             continue;
+         const bool isTransparent = pass == Hologram::Glow || pass == Hologram::Blend;
          rd->m_hologramPass = pass;
          rd->ResetRenderState();
          rd->SetRenderState(RenderState::CULLMODE, RenderState::CULL_NONE); // Machines are often modeled with single sided panels
-         if (pass == Hologram::Blend)
+         if (isTransparent)
          {
             rd->SetRenderState(RenderState::ZWRITEENABLE, RenderState::RS_FALSE);
             rd->SetRenderState(RenderState::ALPHABLENDENABLE, RenderState::RS_TRUE);
-            rd->SetRenderState(RenderState::SRCBLEND, RenderState::ONE);
-            rd->SetRenderState(RenderState::DESTBLEND, RenderState::INVSRC_ALPHA);
-            rd->SetRenderState(RenderState::BLENDOP, RenderState::BLENDOP_ADD);
+            rd->SetRenderState(RenderState::SRCBLEND, pass == Hologram::Glow ? RenderState::SRC_ALPHA : RenderState::ONE);
+            rd->SetRenderState(RenderState::DESTBLEND, pass == Hologram::Glow ? RenderState::INVSRC_COLOR : RenderState::INVSRC_ALPHA);
+            rd->SetRenderState(RenderState::BLENDOP, pass == Hologram::Glow ? RenderState::BLENDOP_REVSUBTRACT : RenderState::BLENDOP_ADD);
          }
          // The highest depth is drawn first: before the transparent parts of the table
-         rd->DrawMesh(shader, pass == Hologram::Blend, pos, pass == Hologram::Blend ? 50000.f - static_cast<float>(rank) : -10000.f - static_cast<float>(pass), model.mesh, RenderDevice::TRIANGLELIST, start, count);
+         rd->DrawMesh(shader, isTransparent, pos, isTransparent ? 50000.f - static_cast<float>(rank * Hologram::PassCount + pass) : -10000.f - static_cast<float>(pass), model.mesh, RenderDevice::TRIANGLELIST, start, count);
          start += count;
       }
       if (model.displayMesh)
@@ -419,7 +475,7 @@ void HologramRoom::Render(Renderer* const renderer)
             rd->m_hologramPass = Hologram::Opaque;
             rd->ResetRenderState();
             rd->SetRenderState(RenderState::CULLMODE, RenderState::CULL_NONE);
-            shader->SetTexture(ShaderUniform::tex_base_color, model.display.get(), false, SamplerFilter::SF_TRILINEAR, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP);
+            shader->SetTexture(ShaderUniform::tex_base_color, model.display.get(), false, SamplerFilter::SF_ANISOTROPIC, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP);
             rd->DrawMesh(shader, false, pos, -10010.f, model.displayMesh, RenderDevice::TRIANGLELIST, 0, 6);
          }
       }
@@ -547,6 +603,7 @@ void HologramRoom::StartRecording()
    Renderer* const renderer = m_player->m_renderer.get();
    m_parts.clear();
    m_images.clear();
+   m_spots.clear();
    m_source = std::make_unique<HologramSource>();
    m_source->name = table->m_title;
    m_captured = 0;
@@ -667,10 +724,7 @@ float HologramRoom::GetLevel(const RecordedPart& recorded) const
       const Light* const light = static_cast<Light*>(recorded.part);
       if (!light->m_d.m_visible)
          return 0.f;
-      const float level = max(0.f, light->m_currentIntensity);
-      // Lights also amplify what they are on, see fs_light.sc
-      const float modulate = clamp(light->m_d.m_modulate_vs_add, 0.f, 1.f);
-      return min(light->m_d.m_BulbLight ? level * (1.f - 0.7f * modulate) : 0.3f * level, 30.f);
+      return clamp(light->m_currentIntensity, 0.f, 200.f);
    }
    default: return 1.f;
    }
@@ -783,6 +837,7 @@ void HologramRoom::Update()
       {
          m_builder.join();
          m_source = nullptr;
+         m_cover = Cover();
          m_state = State::Idle;
          if (m_success)
          {
@@ -826,6 +881,10 @@ bool HologramRoom::Capture()
    if (m_displayPart && m_source->display.width > 0)
    {
       const FlasherData& data = m_displayPart->m_d;
+      const vec3 dotColor = convertColor(data.m_color);
+      const int profile = clamp(data.m_renderStyle, 0, 6);
+      const vec3 tint = m_player->m_renderer->IsLegacyDMDRenderer(profile) ? vec3(1.f, 1.f, 1.f) : m_player->m_renderer->GetDMDDotColor(profile);
+      m_source->display.tint = { dotColor.x * tint.x, dotColor.y * tint.y, dotColor.z * tint.z };
       const DragPointCurve& curve = m_displayPart->m_curve;
       const Vertex2D center = curve.GetCenter();
       const Matrix3D matrix = Matrix3D::MatrixTranslate(-center.x, -center.y, 0.f) * Matrix3D::MatrixRotateZ(ANGTORAD(data.m_rotZ)) * Matrix3D::MatrixRotateY(ANGTORAD(data.m_rotY))
@@ -983,7 +1042,8 @@ void HologramRoom::CapturePart(RecordedPart& recorded)
          target.color[1] = color.y;
          target.color[2] = color.z;
          target.additive = recorded.additive;
-         target.pass = Hologram::Blend;
+         target.pass = data.m_addBlend == FlasherData::AB_ADD ? Hologram::Glow : Hologram::Blend;
+         target.modulate = data.m_modulate_vs_add;
          target.levels = std::move(recorded.levels);
          Texture* const imageA = table->GetImage(data.m_szImageA);
          target.image = GetImage(imageA ? imageA : table->GetImage(data.m_szImageB));
@@ -1016,51 +1076,131 @@ void HologramRoom::CapturePart(RecordedPart& recorded)
       light->m_curve.GetRgVertex(outline);
       if (outline.size() < 3)
          return;
+      const LightData& data = light->m_d;
+      const vec3 inner = convertColor(data.m_color2), outer = convertColor(data.m_color);
+      const float falloff = max(data.m_falloff, 0.1f), power = max(data.m_falloff_power, 0.01f);
+      // Same as the shaders of lights: the color goes from the one of the center to the one of the border
+      const auto getColor = [inner, outer, power](const float distance)
+      {
+         const float level = powf(max(0.f, 1.f - distance), power), blend = sqrtf(min(distance, 1.f));
+         return vec3((inner.x + (outer.x - inner.x) * blend) * level, (inner.y + (outer.y - inner.y) * blend) * level, (inner.z + (outer.z - inner.z) * blend) * level);
+      };
       HologramSource::Part target;
       target.name = light->GetName();
-      const vec3 inner = convertColor(light->m_d.m_color2), outer = convertColor(light->m_d.m_color);
-      target.color[0] = 0.5f * (inner.x + outer.x);
-      target.color[1] = 0.5f * (inner.y + outer.y);
-      target.color[2] = 0.5f * (inner.z + outer.z);
       target.additive = true;
-      target.pass = Hologram::Blend;
       target.levels = std::move(recorded.levels);
-      target.detail = 0.6f;
-      // Round spot, brighter in its center
-      const int power = clamp(static_cast<int>(light->m_d.m_falloff_power + 0.5f), 1, 5);
-      const string sprite = "spot" + std::to_string(power);
-      static_assert(sizeof(intptr_t) >= sizeof(int));
-      auto it = std::ranges::find_if(m_source->parts, [&sprite](const HologramSource::Part& other) { return other.image >= 0 && other.name.starts_with(sprite + ' '); });
-      if (it != m_source->parts.end())
-         target.image = it->image;
+      float u0, v0, uSize, vSize; // Area covered by the image
+      Texture* const cover = data.m_BulbLight ? nullptr : m_player->m_ptable->GetImage(data.m_szImage);
+      if (cover == nullptr)
+      {
+         u0 = data.m_vCenter.x - falloff;
+         v0 = data.m_vCenter.y - falloff;
+         uSize = vSize = 2.f * falloff;
+         if (data.m_BulbLight)
+         {
+            target.pass = Hologram::Glow;
+            target.modulate = data.m_modulate_vs_add;
+         }
+         else
+         {
+            target.pass = Hologram::Blend;
+            target.light = 0.3f;
+         }
+         // The same spot is used by all the lights of this color
+         const std::array<int, 7> key { static_cast<int>(data.m_color), static_cast<int>(data.m_color2), static_cast<int>(power * 100.f), 0, 0, 0, 0 };
+         const auto it = m_spots.find(key);
+         if (it != m_spots.end())
+            target.image = it->second;
+         else
+         {
+            target.image = m_spots[key] = static_cast<int>(m_source->images.size());
+            m_images.push_back(nullptr);
+            m_source->images.push_back({ [getColor](std::vector<uint8_t>& pixels, unsigned int& width, unsigned int& height, float& range)
+               {
+                  width = height = 64;
+                  range = 1.f;
+                  pixels.assign(static_cast<size_t>(width) * height * 4, 255);
+                  for (unsigned int y = 0; y < height; y++)
+                     for (unsigned int x = 0; x < width; x++)
+                     {
+                        const vec3 color = getColor(hypotf(static_cast<float>(x) - 31.5f, static_cast<float>(y) - 31.5f) / 31.f);
+                        uint8_t* const to = &pixels[(static_cast<size_t>(y) * width + x) * 4];
+                        to[0] = ToSRGB(color.x);
+                        to[1] = ToSRGB(color.y);
+                        to[2] = ToSRGB(color.z);
+                     }
+                  return true;
+               }, 64 });
+         }
+      }
       else
       {
+         // The light goes through the image of the insert: what is seen when it is lit is made here, as it is not simply added to what is under (see fs_classic_light.sc)
+         target.pass = Hologram::Blend;
+         Vertex2D low(FLT_MAX, FLT_MAX), high(-FLT_MAX, -FLT_MAX);
+         for (const RenderVertex& v : outline)
+         {
+            low = Vertex2D(min(low.x, v.x), min(low.y, v.y));
+            high = Vertex2D(max(high.x, v.x), max(high.y, v.y));
+         }
+         u0 = low.x;
+         v0 = low.y;
+         uSize = max(high.x - low.x, 0.1f);
+         vSize = max(high.y - low.y, 0.1f);
+         const float peak = max(*std::ranges::max_element(target.levels), 0.0001f);
+         for (float& level : target.levels)
+            level /= peak;
+         const float tableWidth = m_player->m_ptable->m_right - m_player->m_ptable->m_left, tableHeight = m_player->m_ptable->m_bottom - m_player->m_ptable->m_top;
          target.image = static_cast<int>(m_source->images.size());
          m_images.push_back(nullptr);
-         m_source->images.push_back({ [power](std::vector<uint8_t>& pixels, unsigned int& width, unsigned int& height, float& range)
+         m_source->images.push_back({ [this, cover, getColor, u0, v0, uSize, vSize, tableWidth, tableHeight, peak, falloff, center = data.m_vCenter, surfaceLight = m_surfaceLight](
+                                         std::vector<uint8_t>& pixels, unsigned int& width, unsigned int& height, float& range)
             {
-               width = height = 128;
-               range = 1.f;
-               pixels.assign(static_cast<size_t>(width) * height * 4, 255);
+               // Most of the time, all the lights use the image of the playfield
+               if (m_cover.texture != cover)
+               {
+                  m_cover = Cover();
+                  const std::shared_ptr<const BaseTexture> bitmap = BaseTexture::CreateFromData(cover->GetFileRaw(), cover->GetFileSize());
+                  if (bitmap == nullptr || !Decode(*bitmap, m_cover.pixels, m_cover.width, m_cover.height, m_cover.range))
+                     return false;
+                  m_cover.texture = cover;
+               }
+               width = clamp(static_cast<unsigned int>(uSize / tableWidth * static_cast<float>(m_cover.width)), 8u, 256u);
+               height = clamp(static_cast<unsigned int>(vSize / tableHeight * static_cast<float>(m_cover.height)), 8u, 256u);
+               vector<float> result(static_cast<size_t>(width) * height * 3);
+               range = 0.05f;
                for (unsigned int y = 0; y < height; y++)
                   for (unsigned int x = 0; x < width; x++)
                   {
-                     const float distance = hypotf(static_cast<float>(x) - 63.5f, static_cast<float>(y) - 63.5f) / 63.f;
-                     const float level = powf(max(0.f, 1.f - distance), static_cast<float>(power));
-                     memset(&pixels[(static_cast<size_t>(y) * width + x) * 4], static_cast<int>(powf(level, 1.f / 2.2f) * 255.f + 0.5f), 3);
+                     const float px = u0 + (static_cast<float>(x) + 0.5f) / static_cast<float>(width) * uSize, py = v0 + (static_cast<float>(y) + 0.5f) / static_cast<float>(height) * vSize;
+                     const unsigned int cx = static_cast<unsigned int>(clamp(px / tableWidth, 0.f, 0.9999f) * static_cast<float>(m_cover.width));
+                     const unsigned int cy = static_cast<unsigned int>(clamp(py / tableHeight, 0.f, 0.9999f) * static_cast<float>(m_cover.height));
+                     const uint8_t* const from = &m_cover.pixels[(static_cast<size_t>(cy) * m_cover.width + cx) * 4];
+                     const vec3 color = getColor(hypotf(px - center.x, py - center.y) / falloff);
+                     const float light[3] = { color.x * peak, color.y * peak, color.z * peak };
+                     for (int c = 0; c < 3; c++)
+                     {
+                        const float p = min(FromSRGB(from[c]) * m_cover.range, 1.f);
+                        const float lit = p * surfaceLight + light[c];
+                        const float overlay = p < 0.5f ? 2.f * p * lit : 1.f - 2.f * (1.f - p) * (1.f - lit);
+                        const float value = clamp(1.f - (1.f - p) * (1.f - overlay), 0.f, 16.f);
+                        result[(static_cast<size_t>(y) * width + x) * 3 + c] = value;
+                        range = max(range, value);
+                     }
                   }
+               pixels.assign(static_cast<size_t>(width) * height * 4, 255);
+               for (size_t i = 0; i < static_cast<size_t>(width) * height; i++)
+                  for (int c = 0; c < 3; c++)
+                     pixels[i * 4 + c] = ToSRGB(result[i * 3 + c] / range);
                return true;
-            } });
+            }, 256 });
       }
-      target.name = sprite + ' ' + target.name;
       vector<unsigned int> polygon(outline.size());
       std::iota(polygon.begin(), polygon.end(), 0u);
       vector<WORD> triangles;
       PolygonToTriangles(outline, polygon, triangles, true);
-      const float inverse = 0.5f / max(light->m_d.m_falloff, 0.1f);
       for (const RenderVertex& v : outline)
-         target.ownVertices.insert(target.ownVertices.end(),
-            { v.x, v.y, light->m_surfaceHeight + 0.5f, 0.f, 0.f, 1.f, clamp(0.5f + (v.x - light->m_d.m_vCenter.x) * inverse, 0.f, 1.f), clamp(0.5f + (v.y - light->m_d.m_vCenter.y) * inverse, 0.f, 1.f) });
+         target.ownVertices.insert(target.ownVertices.end(), { v.x, v.y, light->m_surfaceHeight + 0.5f, 0.f, 0.f, 1.f, clamp((v.x - u0) / uSize, 0.f, 1.f), clamp((v.y - v0) / vSize, 0.f, 1.f) });
       target.ownIndices.assign(triangles.begin(), triangles.end());
       target.world = ToArray(toHologram);
       m_source->parts.push_back(std::move(target));
@@ -1176,6 +1316,7 @@ void HologramRoom::Build()
             if (const std::shared_ptr<Hologram> hologram = HologramBuilder::Build(*m_source, m_cancel, m_progress, report); hologram)
             {
                #if defined(ENABLE_ASTC_TEXTURES)
+               report += std::format(", {:.1f} s before the compression", static_cast<double>(usec() - start) * 1e-6);
                if (!m_cancel && AstcCompressor::IsSupported())
                   if (hologram->m_compressed = AstcCompressor::Compress(hologram->m_pixels.data(), Hologram::AtlasSize, Hologram::AtlasSize, 4, true); hologram->m_compressed)
                      hologram->m_pixels.clear();

@@ -40,6 +40,7 @@ public:
 
    int AppInit(int argc, char** argv);
    void AppIterate();
+   void AppQuit();
    void AppEvent(SDL_Event* event);
    bool PollAppEvent(SDL_Event& event);
    SDL_Window* GetWindow() { return m_pWindow; }

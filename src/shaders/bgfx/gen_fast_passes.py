@@ -17,6 +17,7 @@ for array, source, kind, defines in (
         ('vs_hologram_st_spv', 'vs_hologram.sc', 'vertex', ''),
         ('fs_hologram_opaque_st_spv', 'fs_hologram.sc', 'fragment', ''),
         ('fs_hologram_cutout_st_spv', 'fs_hologram.sc', 'fragment', ';CUTOUT'),
+        ('fs_hologram_glow_st_spv', 'fs_hologram.sc', 'fragment', ';GLOW'),
         ('fs_hologram_blend_st_spv', 'fs_hologram.sc', 'fragment', ';BLEND'),
         ('fs_pp_passthrough_mr_st_spv', 'fs_pp_passthrough_mr.sc', 'fragment', ''),
         ('fs_pp_passthrough_mr_occlusion_st_spv', 'fs_pp_passthrough_mr.sc', 'fragment', ';OCCLUSION'),

@@ -153,6 +153,19 @@ void VPinballLib::AppIterate()
    }
 }
 
+void VPinballLib::AppQuit()
+{
+   // The app was closed by the system while playing, for example from the menu of the headset: close the table as usual, otherwise the scores and
+   // settings saved by its machine would be lost, and the headset session would prevent the menu from starting again
+   if (!m_gameLoop || !g_pplayer)
+      return;
+   PLOGI.printf("App closed while playing: closing the table");
+   m_captureInProgress = false;
+   g_pplayer->SetCloseState(Player::CS_CLOSE_APP);
+   AppIterate();
+   PLOGI.printf("Table closed");
+}
+
 void VPinballLib::AppEvent(SDL_Event* event)
 {
 #ifdef __APPLE__

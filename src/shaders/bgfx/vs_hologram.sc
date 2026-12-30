@@ -3,14 +3,14 @@
 $input a_position, a_normal, a_texcoord0
 $output v_texcoord0, v_color0
 
-// Light copy of a table, see Hologram (stereo only). The normal holds: index of the lamp, brightness, distance to move towards the viewer
+// Light copy of a table, see Hologram (stereo only). The normal holds: index of the lamp, brightness, 1 to be moved towards the viewer
 
 #include "common.sh"
 
 uniform mat4 matWorld;
 uniform mat4 matRotViewProj[2];
 uniform vec4 cameraPosWorld[2];
-uniform vec4 hologramLamps[129]; // The last one holds the size of a meter in x
+uniform vec4 hologramLamps[129]; // The last one holds the distance to move towards the viewer in x
 
 void main()
 {
@@ -20,5 +20,5 @@ void main()
 	gl_Position = mul(matRotViewProj[gl_InstanceID], vec4(wpos_rel, 1.0));
 	v_texcoord0 = a_texcoord0;
 	const vec4 lamp = hologramLamps[int(a_normal.x + 0.5)];
-	v_color0 = vec4(lamp.rgb * a_normal.y, lamp.a);
+	v_color0 = vec4(lamp.rgb * a_normal.y, lamp.a); // Alpha is the opacity, or how much is amplified for lights which do so
 }

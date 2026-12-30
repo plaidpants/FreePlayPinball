@@ -6,6 +6,7 @@
 #include "renderer/Hologram.h"
 #include "renderer/VRTableGrab.h"
 
+#include <map>
 #include <mutex>
 #include <thread>
 
@@ -35,11 +36,12 @@ public:
       string name;
    };
    static vector<Recording> GetRecordings();
+   static bool HasOldRecordings(); // Which can't be read by this version
    bool Add(const std::filesystem::path& path); // Next to the table
    void RemoveLast();
    void RemoveAll();
    static size_t GetCount();
-   static size_t GetTriangleCount(); // Of all the copies
+   static size_t GetTriangleCount() { return s_drawnTriangles; } // Drawn by the last frame
 
    void Update(); // Called for each frame by the logic thread
    void Render(Renderer* renderer); // Called while the scene is prepared
@@ -68,9 +70,11 @@ private:
       VRTableGrab::Placement placement; // The offset is the opposite of the horizontal position, see VRTableGrab
       VRTableGrab grab;
       bool pointed = false;
+      Hologram::Detail detail = Hologram::Far;
    };
    static vector<Instance> s_instances;
    static std::mutex s_mutex; // Of the list and of the placements
+   static std::atomic<size_t> s_drawnTriangles;
 
    enum class State
    {
@@ -118,6 +122,14 @@ private:
    Matrix3D m_toHologram; // From the tracking space of the headset, in VP units
    std::unique_ptr<HologramSource> m_source;
    vector<Texture*> m_images;
+   std::map<std::array<int, 7>, int> m_spots; // Image of the lights of each color
+   struct Cover // Last image used by a light, only used by the builder
+   {
+      const Texture* texture = nullptr;
+      std::vector<uint8_t> pixels;
+      unsigned int width = 0, height = 0;
+      float range = 1.f;
+   } m_cover;
    unsigned int m_displayFrameId = ~0u;
    class Flasher* m_displayPart = nullptr;
    unsigned int m_notification = 0;
