@@ -631,8 +631,9 @@ void HologramRoom::StartRecording()
    m_spots.clear();
    m_imageIndices.clear();
    m_imagePairs.clear();
-   m_colorChanges = m_imageChanges = m_transmitted = m_covers = 0;
+   m_colorChanges = m_imageChanges = m_transmitted = m_covers = m_loggedLights = 0;
    m_transmitters.clear();
+   m_lightFields.clear();
    m_source = std::make_unique<HologramSource>();
    m_source->name = std::ranges::all_of(table->m_title, [](const char c) { return c == ' '; }) ? table->m_filename.stem().string() : table->m_title;
    m_captured = 0;
@@ -1483,6 +1484,14 @@ void HologramRoom::CapturePart(RecordedPart& recorded)
             }
          opacity /= static_cast<float>(nVisible);
          SetLook(target, material, image, primitive->m_d.m_useDepthMask, lowOpacity < 0.99f);
+         if (target.ambient && unlit > 0.f) // This kind of part has no material, so it can't be partly lit by the room: mostly baked parts, which do not depend on it
+         {
+            target.ambient = false;
+            for (float& level : target.levels)
+               level *= reference;
+            low *= reference;
+            high *= reference;
+         }
          if (Hologram::HasMaterial(target.pass) && target.material[7] < 2.f)
             target.material[3] += floorf(63.f * unlit + 0.5f);
          const vec3 tint = convertColor(primitive->m_d.m_color);
@@ -1617,6 +1626,10 @@ void HologramRoom::CapturePart(RecordedPart& recorded)
          const float level = powf(max(0.f, 1.f - distance), power), blend = sqrtf(min(distance, 1.f));
          return vec3((inner.x + (outer.x - inner.x) * blend) * level, (inner.y + (outer.y - inner.y) * blend) * level, (inner.z + (outer.z - inner.z) * blend) * level);
       };
+      if (m_loggedLights++ < 150)
+         PLOGI << std::format("Hologram light '{}': {}, level {:.1f} to {:.1f}, falloff {:.0f} power {:.2f}, modulate {:.2f}, transmission {:.2f}, height {:.0f}, bulb {:.0f}, color {:06x} {:06x}, image '{}'{}", light->GetName(), data.m_BulbLight ? "bulb" : "classic",
+            *std::ranges::min_element(recorded.levels), *std::ranges::max_element(recorded.levels), data.m_falloff, data.m_falloff_power, data.m_modulate_vs_add, data.m_transmissionScale, light->m_surfaceHeight, light->GetCurrentHeight(),
+            static_cast<unsigned int>(data.m_color), static_cast<unsigned int>(data.m_color2), data.m_szImage, isWhite ? ", changing color" : "");
       HologramSource::Part target;
       target.name = light->GetName();
       target.additive = true;
@@ -1636,7 +1649,9 @@ void HologramRoom::CapturePart(RecordedPart& recorded)
          uSize = vSize = 2.f * ratio * falloff;
          // What is brighter than white is cut: bright lamps with a fast falloff would only be a dot with 8 bits per color
          const float peakLevel = max(*std::ranges::max_element(target.levels), 0.0001f);
-         const int brightnessStep = max(0, static_cast<int>(floorf(log2f(peakLevel / MaxBrightness) * 4.f)));
+         // Lights which mostly amplify what is under them stay useful above it, as it may be dark
+         const float maxBrightness = MaxBrightness / clamp(1.f - data.m_modulate_vs_add, 0.02f, 1.f);
+         const int brightnessStep = max(0, static_cast<int>(floorf(log2f(peakLevel / maxBrightness) * 4.f)));
          const float gain = exp2f(0.25f * static_cast<float>(brightnessStep));
          if (data.m_BulbLight)
          {
@@ -1753,8 +1768,128 @@ void HologramRoom::CapturePart(RecordedPart& recorded)
    }
 }
 
+// Light received by what is over the bulb lights, before going through it. The engine draws the shape of each light in a small buffer which is then blurred, whatever
+// their height is (see Renderer::DrawBulbLightBuffer). It is done here on a map of the table, once for all the lights which always change together
+void HologramRoom::BuildLightFields()
+{
+   m_lightFields.clear();
+   const PinTable* const table = m_player->m_ptable;
+   constexpr float margin = 160.f;
+   const float left = table->m_left - margin, top = table->m_top - margin;
+   const int width = static_cast<int>((table->m_right - table->m_left + 2.f * margin) / LightField::CellSize) + 1, height = static_cast<int>((table->m_bottom - table->m_top + 2.f * margin) / LightField::CellSize) + 1;
+   if (width < 4 || height < 4 || width > 4096 || height > 4096)
+      return;
+   for (const Transmitter& transmitter : m_transmitters)
+   {
+      const RecordedPart& recorded = m_parts[transmitter.part];
+      const LightData& data = transmitter.light->m_d;
+      const float peak = recorded.levels.empty() ? 0.f : *std::ranges::max_element(recorded.levels);
+      if (peak <= 0.001f)
+         continue;
+      vector<RenderVertex> outline;
+      transmitter.light->m_curve.GetRgVertex(outline);
+      if (outline.size() < 3)
+         continue;
+      const bool isChanging = recorded.colors.size() > 1;
+      const auto it = std::ranges::find_if(m_lightFields,
+         [&](const LightField& field)
+         {
+            const RecordedPart& other = m_parts[field.part];
+            const LightData& otherData = static_cast<const Light*>(other.part)->m_d;
+            if ((other.colors.size() > 1) != isChanging || other.levels.size() != recorded.levels.size())
+               return false;
+            if (isChanging ? !std::ranges::equal(other.colors, recorded.colors, [](const auto& p, const auto& q) { return p.sample == q.sample && p.color == q.color && p.color2 == q.color2; })
+                           : otherData.m_color != data.m_color || otherData.m_color2 != data.m_color2)
+               return false;
+            for (size_t i = 0; i < recorded.levels.size(); i++)
+               if (fabsf(recorded.levels[i] / peak - other.levels[i] / field.peak) > 0.04f)
+                  return false;
+            return true;
+         });
+      LightField& field = it != m_lightFields.end() ? *it : m_lightFields.emplace_back(transmitter.part, peak, width, height, left, top, vector<float>(static_cast<size_t>(width) * height, 0.f));
+      // Fill the shape, with what is covered of each cell
+      const float falloff = max(data.m_falloff, 0.1f), power = max(data.m_falloff_power, 0.01f), depth = transmitter.light->GetCurrentHeight() - transmitter.light->m_surfaceHeight;
+      constexpr int rows = 4; // Per cell
+      float low = FLT_MAX, high = -FLT_MAX;
+      for (const RenderVertex& v : outline)
+      {
+         low = min(low, v.y);
+         high = max(high, v.y);
+      }
+      low = max(low, data.m_vCenter.y - falloff);
+      high = min(high, data.m_vCenter.y + falloff);
+      vector<float> crossings;
+      for (int row = max(0, static_cast<int>((low - top) / LightField::CellSize * rows)); row < min(height * rows, static_cast<int>((high - top) / LightField::CellSize * rows) + 1); row++)
+      {
+         const float y = top + (static_cast<float>(row) + 0.5f) * LightField::CellSize / rows;
+         crossings.clear();
+         for (size_t i = 0; i < outline.size(); i++)
+         {
+            const RenderVertex &p = outline[i], &q = outline[(i + 1) % outline.size()];
+            if ((p.y <= y) != (q.y <= y))
+               crossings.push_back(p.x + (y - p.y) / (q.y - p.y) * (q.x - p.x));
+         }
+         std::ranges::sort(crossings);
+         for (size_t i = 0; i + 1 < crossings.size(); i += 2)
+         {
+            const float from = clamp((crossings[i] - left) / LightField::CellSize, 0.f, static_cast<float>(width)), to = clamp((crossings[i + 1] - left) / LightField::CellSize, 0.f, static_cast<float>(width));
+            for (int x = static_cast<int>(from); x < width && static_cast<float>(x) < to; x++)
+            {
+               const float covered = min(to, static_cast<float>(x + 1)) - max(from, static_cast<float>(x));
+               const float dx = left + (static_cast<float>(x) + 0.5f) * LightField::CellSize - data.m_vCenter.x, dy = y - data.m_vCenter.y;
+               const float distance = sqrtf(dx * dx + dy * dy + depth * depth) / falloff;
+               if (distance >= 1.f)
+                  continue;
+               field.minX = min(field.minX, x);
+               field.maxX = max(field.maxX, x);
+               field.minY = min(field.minY, row / rows);
+               field.maxY = max(field.maxY, row / rows);
+               field.cells[static_cast<size_t>(row / rows) * width + x] += covered / rows * peak * data.m_transmissionScale * powf(1.f - distance, power);
+            }
+         }
+      }
+   }
+   // Same blur as the one of the engine, at the distance of a player: about 2 cm
+   constexpr int radius = 11;
+   std::array<float, radius + 1> kernel;
+   float sum = 0.f;
+   for (int i = 0; i <= radius; i++)
+   {
+      kernel[i] = expf(-0.5f * static_cast<float>(i * i) / (4.f * 4.f));
+      sum += i == 0 ? kernel[i] : 2.f * kernel[i];
+   }
+   for (float& weight : kernel)
+      weight /= sum;
+   std::erase_if(m_lightFields, [](const LightField& field) { return field.maxX < 0; });
+   vector<float> blurred(static_cast<size_t>(width) * height);
+   for (LightField& field : m_lightFields)
+   {
+      field.minX = max(0, field.minX - radius);
+      field.minY = max(0, field.minY - radius);
+      field.maxX = min(width - 1, field.maxX + radius);
+      field.maxY = min(height - 1, field.maxY + radius);
+      for (const bool horizontal : { true, false })
+      {
+         std::ranges::fill(blurred, 0.f);
+         for (int y = field.minY; y <= field.maxY; y++)
+            for (int x = field.minX; x <= field.maxX; x++)
+            {
+               float value = 0.f;
+               for (int i = -radius; i <= radius; i++)
+                  if (const int sx = horizontal ? x + i : x, sy = horizontal ? y : y + i; sx >= 0 && sx < width && sy >= 0 && sy < height)
+                     value += kernel[abs(i)] * field.cells[static_cast<size_t>(sy) * width + sx];
+               blurred[static_cast<size_t>(y) * width + x] = value;
+            }
+         std::swap(blurred, field.cells);
+      }
+   }
+   if (m_lightFields.empty())
+      m_transmitters.clear();
+   PLOGI << "Hologram: " << m_transmitters.size() << " lights seen through other parts, " << m_lightFields.size() << " of them being different";
+}
+
 // Inserts, plastics and ramps are also lit from below (see tex_base_transmission in fs_basic): the light is only seen through them, with their color.
-// They are drawn again for each light, whose brightness is in the vertices
+// They are drawn again for each group of lights, whose brightness is in the vertices
 void HologramRoom::AddTransmittedLights(const HologramSource::Part& cover, const Matrix3D& toPlayfield, Texture* const image, const float below)
 {
    const float* const vertices = cover.vertices ? cover.vertices : cover.ownVertices.data();
@@ -1762,8 +1897,10 @@ void HologramRoom::AddTransmittedLights(const HologramSource::Part& cover, const
    const unsigned int* const indices = cover.vertices ? cover.indices : cover.ownIndices.data();
    const size_t indexCount = (cover.vertices ? cover.indexCount : cover.ownIndices.size()) / 3 * 3;
    const float opacity = cover.opacity > 0.f ? min(cover.opacity, 1.f) : 1.f, transmission = (1.f - clamp(below, 0.f, 1.f)) * opacity * opacity;
-   if (transmission < 0.005f || vertexCount == 0 || indexCount == 0 || m_transmitted >= 1500)
+   if (m_transmitters.empty() || transmission < 0.005f || vertexCount == 0 || indexCount == 0 || m_transmitted >= 1000)
       return;
+   if (m_lightFields.empty())
+      BuildLightFields();
    vector<Vertex3Ds> positions(vertexCount);
    Vertex3Ds low(FLT_MAX, FLT_MAX, FLT_MAX), high(-FLT_MAX, -FLT_MAX, -FLT_MAX);
    for (size_t i = 0; i < vertexCount; i++)
@@ -1773,24 +1910,26 @@ void HologramRoom::AddTransmittedLights(const HologramSource::Part& cover, const
       low = Vertex3Ds(min(low.x, v.x), min(low.y, v.y), min(low.z, v.z));
       high = Vertex3Ds(max(high.x, v.x), max(high.y, v.y), max(high.z, v.z));
    }
-   // The middle of inserts has no vertex: do not only use the light received by their border
+   if (low.z > 400.f) // Backbox
+      return;
    const bool isSmall = high.x - low.x < 320.f && high.y - low.y < 320.f;
-   const auto getLight = [](const LightData& data, const float distance) { return powf(max(0.f, 1.f - 0.75f * distance / max(data.m_falloff, 0.1f)), max(data.m_falloff_power, 0.01f)); };
    vector<std::pair<float, size_t>> lights;
-   for (size_t i = 0; i < m_transmitters.size(); i++)
+   vector<vector<float>> weights(m_lightFields.size());
+   for (size_t f = 0; f < m_lightFields.size(); f++)
    {
-      Transmitter& transmitter = m_transmitters[i];
-      const vector<float>& levels = m_parts[transmitter.part].levels;
-      if (transmitter.peak < 0.f)
-         transmitter.peak = levels.empty() ? 0.f : *std::ranges::max_element(levels);
-      const LightData& data = transmitter.light->m_d;
-      const float x = data.m_vCenter.x, y = data.m_vCenter.y, z = transmitter.light->m_surfaceHeight;
-      const float distance = hypotf(x - clamp(x, low.x, high.x), y - clamp(y, low.y, high.y));
-      if (transmitter.peak <= 0.f || distance >= data.m_falloff || z > high.z + 30.f || z < low.z - 150.f)
+      const LightField& field = m_lightFields[f];
+      if (high.x < field.left + static_cast<float>(field.minX) * LightField::CellSize || low.x > field.left + static_cast<float>(field.maxX + 1) * LightField::CellSize
+         || high.y < field.top + static_cast<float>(field.minY) * LightField::CellSize || low.y > field.top + static_cast<float>(field.maxY + 1) * LightField::CellSize)
          continue;
-      const float strength = transmitter.peak * data.m_transmissionScale * transmission * getLight(data, distance); // The light which is transmitted is only added: its modulation is not used, see Light::Render
-      if (strength > 0.01f)
-         lights.emplace_back(strength, i);
+      weights[f].resize(vertexCount);
+      float peak = 0.f;
+      for (size_t i = 0; i < vertexCount; i++)
+      {
+         weights[f][i] = m_lightFields[f].Get(positions[i].x, positions[i].y);
+         peak = max(peak, weights[f][i]);
+      }
+      if (peak * transmission > 0.01f)
+         lights.emplace_back(peak, f);
    }
    if (lights.empty())
       return;
@@ -1798,11 +1937,14 @@ void HologramRoom::AddTransmittedLights(const HologramSource::Part& cover, const
    std::ranges::stable_sort(lights, [](const auto& a, const auto& b) { return a.first > b.first; });
    const vec3 base(sqrtf(max(cover.color[0], 0.f)), sqrtf(max(cover.color[1], 0.f)), sqrtf(max(cover.color[2], 0.f)));
    const int imageIndex = GetImage(image, ImageUse::Transmission);
-   const size_t count = min(lights.size(), static_cast<size_t>(isSmall ? 4 : 64));
-   for (size_t l = 0; l < count && lights[l].first > 0.04f * lights[0].first; l++)
+   const size_t count = min(lights.size(), static_cast<size_t>(isSmall ? 6 : 24));
+   for (size_t l = 0; l < count && lights[l].first > 0.03f * lights[0].first; l++)
    {
-      const Transmitter& transmitter = m_transmitters[lights[l].second];
-      const LightData& data = transmitter.light->m_d;
+      const LightField& field = m_lightFields[lights[l].second];
+      const vector<float>& received = weights[lights[l].second];
+      const RecordedPart& recorded = m_parts[field.part];
+      const LightData& data = static_cast<const Light*>(recorded.part)->m_d;
+      const float brightest = min(lights[l].first, MaxBrightness / transmission); // What is brighter than white is cut
       HologramSource::Part target;
       target.name = cover.name;
       target.image = imageIndex;
@@ -1810,17 +1952,13 @@ void HologramRoom::AddTransmittedLights(const HologramSource::Part& cover, const
       target.additive = true;
       target.world = cover.world;
       target.order = cover.order - 0.01f; // Just after the part
-      target.levels = m_parts[transmitter.part].levels;
+      target.levels = recorded.levels;
       vector<unsigned int> remap(vertexCount, ~0u);
-      vector<float> weights(vertexCount);
-      // What is brighter than white is cut, to keep some precision for the falloff
-      const float full = transmitter.peak, brightest = min(full, max(MaxBrightness / max(data.m_transmissionScale, 0.01f), 0.01f));
-      for (size_t i = 0; i < vertexCount; i++)
-         weights[i] = min(1.f, full / brightest * getLight(data, hypotf(positions[i].x - data.m_vCenter.x, positions[i].y - data.m_vCenter.y)));
       for (size_t t = 0; t < indexCount; t += 3)
       {
          const unsigned int* const triangle = indices + t;
-         if (triangle[0] >= vertexCount || triangle[1] >= vertexCount || triangle[2] >= vertexCount || max(weights[triangle[0]], max(weights[triangle[1]], weights[triangle[2]])) < 0.01f)
+         if (triangle[0] >= vertexCount || triangle[1] >= vertexCount || triangle[2] >= vertexCount
+            || max(received[triangle[0]], max(received[triangle[1]], received[triangle[2]])) * transmission < 0.004f)
             continue;
          // Only the faces which are seen from above
          float up = 0.f;
@@ -1838,7 +1976,7 @@ void HologramRoom::AddTransmittedLights(const HologramSource::Part& cover, const
             {
                remap[index] = static_cast<unsigned int>(target.weights.size());
                target.ownVertices.insert(target.ownVertices.end(), vertices + static_cast<size_t>(index) * 8, vertices + static_cast<size_t>(index) * 8 + 8);
-               target.weights.push_back(weights[index]);
+               target.weights.push_back(min(1.f, received[index] / brightest));
             }
             target.ownIndices.push_back(remap[index]);
          }
@@ -1848,11 +1986,10 @@ void HologramRoom::AddTransmittedLights(const HologramSource::Part& cover, const
       const vec3 inner = convertColor(data.m_color2), outer = convertColor(data.m_color);
       const vec3 color(base.x * (0.4f * inner.x + 0.6f * outer.x), base.y * (0.4f * inner.y + 0.6f * outer.y), base.z * (0.4f * inner.z + 0.6f * outer.z));
       const float peak = max(color.x, max(color.y, color.z));
-      const RecordedPart& recorded = m_parts[transmitter.part];
       const bool isChanging = recorded.colors.size() > 1; // Then given for each sample
       if (peak <= 0.f && !isChanging)
          continue;
-      target.light = brightest / full * data.m_transmissionScale * transmission * (isChanging ? 1.f : peak);
+      target.light = brightest / field.peak * transmission * (isChanging ? 1.f : peak);
       if (!isChanging)
       {
          target.color[0] = color.x / peak;

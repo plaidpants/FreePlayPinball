@@ -120,15 +120,35 @@ private:
    void CapturePart(RecordedPart& recorded);
    void CaptureShape(RecordedPart& recorded);
    void AddParts(HologramSource::Part&& target, const RecordedPart& recorded);
-   int m_colorChanges = 0, m_imageChanges = 0, m_transmitted = 0, m_covers = 0;
+   int m_colorChanges = 0, m_imageChanges = 0, m_transmitted = 0, m_covers = 0, m_loggedLights = 0;
    // Lights which are seen through transparent parts (inserts, plastics, ramps)
    struct Transmitter
    {
       size_t part; // Index in m_parts
       const Light* light;
-      float peak = -1.f; // Highest level
    };
    vector<Transmitter> m_transmitters;
+   struct LightField // Lights which always change together
+   {
+      static constexpr float CellSize = 8.f; // VP units
+      size_t part; // Index in m_parts of the first one, which gives the levels and the color
+      float peak; // Its highest level
+      int width, height;
+      float left, top;
+      vector<float> cells;
+      int minX = 1 << 20, minY = 1 << 20, maxX = -1, maxY = -1; // Area which receives light
+      float Get(const float x, const float y) const
+      {
+         const float u = (x - left) / CellSize - 0.5f, v = (y - top) / CellSize - 0.5f;
+         if (!(u >= 0.f && v >= 0.f && u < static_cast<float>(width - 1) && v < static_cast<float>(height - 1)))
+            return 0.f;
+         const size_t i = static_cast<size_t>(v) * width + static_cast<size_t>(u);
+         const float fu = u - floorf(u), fv = v - floorf(v);
+         return (cells[i] * (1.f - fu) + cells[i + 1] * fu) * (1.f - fv) + (cells[i + width] * (1.f - fu) + cells[i + width + 1] * fu) * fv;
+      }
+   };
+   vector<LightField> m_lightFields;
+   void BuildLightFields();
    void AddTransmittedLights(const HologramSource::Part& cover, const Matrix3D& toPlayfield, class Texture* image, float below);
    enum class ImageUse
    {
