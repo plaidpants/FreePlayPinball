@@ -31,12 +31,19 @@
 #include "utils/color.h"
 #include "utils/objloader.h"
 
+#ifdef __LIBVPINBALL__
+#include "lib/src/VPinballLib.h"
+#endif
+
+#include <fstream>
 #include <numeric>
 
 vector<HologramRoom::Instance> HologramRoom::s_instances;
 std::mutex HologramRoom::s_mutex;
 std::atomic<size_t> HologramRoom::s_drawnTriangles = 0;
 std::atomic<bool> HologramRoom::s_shown = false;
+bool HologramRoom::s_hasPendingTablePlacement = false;
+VRTableGrab::Placement HologramRoom::s_pendingTablePlacement {};
 
 namespace
 {
@@ -260,6 +267,193 @@ void HologramRoom::RemoveAll()
    for (const Instance& instance : s_instances)
       instance.model->Release();
    s_instances.clear();
+}
+
+std::filesystem::path HologramRoom::FindTablePath(const std::filesystem::path& hologramPath, const std::filesystem::path& currentTablePath)
+{
+   std::error_code ec;
+   std::filesystem::path sidecar = hologramPath;
+   sidecar.replace_extension(".table");
+   if (std::ifstream in(sidecar); in)
+   {
+      string line;
+      if (std::getline(in, line))
+      {
+         while (!line.empty() && (line.back() == '\r' || line.back() == '\n'))
+            line.pop_back();
+         if (!line.empty() && std::filesystem::exists(line, ec))
+            return line;
+      }
+   }
+
+   const string targetStem = lowerCase(hologramPath.stem().string());
+   if (targetStem.empty())
+      return {};
+
+   auto scanRoot = [&](const std::filesystem::path& root) -> std::filesystem::path
+   {
+      if (root.empty() || !std::filesystem::exists(root, ec))
+         return {};
+      for (const auto& entry : std::filesystem::recursive_directory_iterator(root, std::filesystem::directory_options::skip_permission_denied, ec))
+      {
+         if (!entry.is_regular_file(ec))
+            continue;
+         if (lowerCase(entry.path().extension().string()) == ".vpx" && lowerCase(entry.path().stem().string()) == targetStem)
+            return entry.path();
+      }
+      return {};
+   };
+
+   if (std::filesystem::path found = scanRoot(g_app->m_fileLocator.GetAppPath(FileLocator::AppSubFolder::Tables)); !found.empty())
+      return found;
+   if (!currentTablePath.empty())
+      if (std::filesystem::path found = scanRoot(currentTablePath.parent_path().parent_path()); !found.empty())
+         return found;
+   return {};
+}
+
+vector<HologramRoom::SwitchTarget> HologramRoom::GetSwitchTargets() const
+{
+   vector<SwitchTarget> targets;
+   const std::filesystem::path currentPath = m_player && m_player->m_ptable ? m_player->m_ptable->m_filename : std::filesystem::path();
+   const string currentStem = lowerCase(currentPath.stem().string());
+
+   // Snapshot models under lock so filesystem scans do not block the render thread
+   struct Entry
+   {
+      size_t index;
+      std::shared_ptr<Model> model;
+   };
+   vector<Entry> entries;
+   {
+      const std::lock_guard lock(s_mutex);
+      entries.reserve(s_instances.size());
+      for (size_t i = 0; i < s_instances.size(); i++)
+         entries.push_back({ i, s_instances[i].model });
+   }
+
+   for (const Entry& entry : entries)
+   {
+      if (!entry.model || !entry.model->hologram)
+         continue;
+      if (!entry.model->tablePathChecked)
+      {
+         entry.model->tablePath = FindTablePath(entry.model->path, currentPath);
+         entry.model->tablePathChecked = true;
+      }
+      SwitchTarget target;
+      target.instanceIndex = entry.index;
+      target.name = entry.model->hologram->m_name;
+      target.tablePath = entry.model->tablePath;
+      target.isCurrentTable = !currentStem.empty() && lowerCase(entry.model->path.stem().string()) == currentStem;
+      targets.push_back(std::move(target));
+   }
+   return targets;
+}
+
+bool HologramRoom::SwitchTo(const size_t instanceIndex)
+{
+#ifndef __LIBVPINBALL__
+   return false;
+#else
+   if (!m_player || !m_player->m_ptable || !m_player->m_vrDevice)
+      return false;
+
+   const PinTable* const table = m_player->m_ptable;
+   const std::filesystem::path currentTablePath = table->m_filename;
+   std::filesystem::path outgoingHologramPath = GetFolder() / currentTablePath.stem();
+   outgoingHologramPath += ".hologram";
+
+   std::shared_ptr<Model> targetModel;
+   std::shared_ptr<Model> outgoingModel;
+   VRTableGrab::Placement targetPlacement {};
+   {
+      const std::lock_guard lock(s_mutex);
+      if (instanceIndex >= s_instances.size())
+         return false;
+      targetModel = s_instances[instanceIndex].model;
+      targetPlacement = s_instances[instanceIndex].placement;
+      for (const Instance& instance : s_instances)
+         if (instance.model && instance.model->path == outgoingHologramPath)
+            outgoingModel = instance.model;
+   }
+
+   if (!targetModel)
+      return false;
+   if (!targetModel->tablePathChecked)
+   {
+      targetModel->tablePath = FindTablePath(targetModel->path, currentTablePath);
+      targetModel->tablePathChecked = true;
+   }
+   std::error_code ec;
+   if (targetModel->tablePath.empty() || !std::filesystem::exists(targetModel->tablePath, ec))
+   {
+      Notify("The table file for this hologram was not found"s, 3000);
+      PLOGW << "SwitchTo failed: table file not found for hologram " << targetModel->path.string();
+      return false;
+   }
+
+   // Load the outgoing table's hologram (if recorded) outside the lock so it can stand where the current table was
+   if (!outgoingModel && std::filesystem::exists(outgoingHologramPath, ec))
+   {
+      if (std::shared_ptr<Hologram> hologram = Hologram::Load(outgoingHologramPath); hologram)
+      {
+         outgoingModel = std::make_shared<Model>();
+         outgoingModel->hologram = std::move(hologram);
+         outgoingModel->path = outgoingHologramPath;
+         outgoingModel->tablePath = currentTablePath;
+         outgoingModel->tablePathChecked = true;
+      }
+   }
+
+   // Compute the current active table's pose in hologram coordinates
+   const Matrix3D toTracking = m_player->m_vrDevice->GetSpaceToTracking(PartGroupData::SpaceReference::SR_PLAYFIELD);
+   const float centerX = 0.5f * (table->m_left + table->m_right), centerY = 0.5f * (table->m_top + table->m_bottom);
+   const Vertex3Ds center = toTracking.MultiplyVectorNoPerspective({ centerX, centerY, 0.f });
+   const Vertex3Ds right = toTracking.MultiplyVectorNoPerspective({ centerX + 1000.f, centerY, 0.f }) - center;
+   const float oldFloor = m_player->m_vrDevice->GetRoomFloorHeight();
+   VRTableGrab::Placement currentPlacement {};
+   currentPlacement.x = -100.f * center.x * VPUToMeters;
+   currentPlacement.y = -100.f * center.z * VPUToMeters;
+   currentPlacement.yaw = RADTOANG(atan2f(-right.z, right.x));
+   currentPlacement.height = oldFloor + m_player->m_vrDevice->GetSceneOffset().z;
+   currentPlacement.scale = m_player->m_vrDevice->GetTableScale();
+
+   // Store target height relative to the floor so PlaceAtHologram is independent of floor re-probing
+   targetPlacement.height -= oldFloor;
+
+   {
+      const std::lock_guard lock(s_mutex);
+      if (instanceIndex >= s_instances.size() || s_instances[instanceIndex].model != targetModel)
+         return false;
+      s_instances.erase(s_instances.begin() + static_cast<ptrdiff_t>(instanceIndex));
+      if (std::ranges::none_of(s_instances, [&targetModel](const Instance& instance) { return instance.model == targetModel; }))
+         targetModel->Release();
+      if (outgoingModel)
+      {
+         Instance& outgoingInstance = s_instances.emplace_back();
+         outgoingInstance.model = std::move(outgoingModel);
+         outgoingInstance.placement = currentPlacement;
+      }
+      s_pendingTablePlacement = targetPlacement;
+      s_hasPendingTablePlacement = true;
+   }
+
+   PLOGI << std::format("Switching from '{}' to '{}' ({})", table->m_title, targetModel->hologram ? targetModel->hologram->m_name : targetModel->path.stem().string(), targetModel->tablePath.string());
+   VPinballLib::VPinballLib::Instance().RequestTableSwitch(targetModel->tablePath);
+   m_player->SetCloseState(Player::CS_SWITCH_TABLE);
+   return true;
+#endif
+}
+
+bool HologramRoom::ConsumePendingTablePlacement(VRTableGrab::Placement& placement)
+{
+   const std::lock_guard lock(s_mutex);
+   if (!s_hasPendingTablePlacement)
+      return false;
+   placement = s_pendingTablePlacement;
+   s_hasPendingTablePlacement = false;
+   return true;
 }
 
 void HologramRoom::Model::Release()
@@ -2127,9 +2321,10 @@ void HologramRoom::Build()
    std::filesystem::create_directories(GetFolder(), ec);
    m_builtPath = GetFolder() / m_player->m_ptable->m_filename.stem();
    m_builtPath += ".hologram";
+   const std::filesystem::path sourceTablePath = m_player->m_ptable->m_filename;
    PLOGI << std::format("Hologram: {} parts, {} of them changing their color and {} their image, {} lights seen through {} transparent parts, room light {:.2f}", m_source->parts.size(), m_colorChanges, m_imageChanges, m_transmitted, m_covers, m_surfaceLight);
    m_builder = std::thread(
-      [this]()
+      [this, sourceTablePath]()
       {
          SetThreadName("Hologram"s);
          const uint64_t start = usec();
@@ -2145,6 +2340,13 @@ void HologramRoom::Build()
                      hologram->m_pixels.clear();
                #endif
                m_success = !m_cancel && hologram->Save(m_builtPath);
+               if (m_success && !sourceTablePath.empty())
+               {
+                  std::filesystem::path sidecar = m_builtPath;
+                  sidecar.replace_extension(".table");
+                  if (std::ofstream out(sidecar, std::ios::trunc); out)
+                     out << sourceTablePath.string() << '\n';
+               }
             }
          }
          catch (const std::exception& e)

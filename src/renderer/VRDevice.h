@@ -172,6 +172,7 @@ public:
    void SetTablePitch(float pitch) { m_tablePitch = pitch; m_worldDirty = true; }
    float GetTableYaw() const { return m_tableYaw; }
    void SetTableYaw(float yaw) { m_tableYaw = yaw; m_worldDirty = true; }
+   void PlaceAtHologram(const VRTableGrab::Placement& placement, const class PinTable* table);
    void SaveVRSettings(Settings& settings) const;
 
    void UpdateVRPosition(PartGroupData::SpaceReference spaceRef, ModelViewProj& mvp);

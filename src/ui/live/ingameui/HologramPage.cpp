@@ -61,6 +61,18 @@ void HologramPage::BuildPage()
    if (const size_t count = HologramRoom::GetCount(); count > 0)
    {
       AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Header, std::format("In the room: {}", count)));
+      for (const HologramRoom::SwitchTarget& target : room->GetSwitchTargets())
+      {
+         if (target.tablePath.empty() || target.isCurrentTable)
+            continue;
+         AddItem(std::make_unique<InGameUIItem>("Switch to "s + target.name,
+            "Select to play this table in its current spot. The current table stays in the room as a hologram if it was recorded"s,
+            [this, room, index = target.instanceIndex]()
+            {
+               m_player->m_liveUI->HideUI();
+               room->SwitchTo(index);
+            }));
+      }
       AddItem(std::make_unique<InGameUIItem>("Move"s, "Select, then point at a hologram and hold a grip to move and turn it, or both to change its size.\nThe table is moved in the same way. Open the menu again to finish"s,
          [this]()
          {

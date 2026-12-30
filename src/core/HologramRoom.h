@@ -45,6 +45,17 @@ public:
    static size_t GetCount();
    static size_t GetTriangleCount() { return s_drawnTriangles; } // Drawn by the last frame
 
+   struct SwitchTarget
+   {
+      size_t instanceIndex = 0;
+      string name;
+      std::filesystem::path tablePath;
+      bool isCurrentTable = false;
+   };
+   vector<SwitchTarget> GetSwitchTargets() const;
+   bool SwitchTo(size_t instanceIndex);
+   static bool ConsumePendingTablePlacement(VRTableGrab::Placement& placement);
+
    void Update(); // Called for each frame by the logic thread
    void Render(Renderer* renderer); // Called while the scene is prepared
 
@@ -56,6 +67,8 @@ private:
    {
       std::shared_ptr<Hologram> hologram;
       std::filesystem::path path;
+      std::filesystem::path tablePath;
+      bool tablePathChecked = false;
       // For the current renderer
       std::shared_ptr<class MeshBuffer> mesh;
       std::shared_ptr<class MeshBuffer> displayMesh;
@@ -74,10 +87,13 @@ private:
       bool pointed = false;
       Hologram::Detail detail = Hologram::Far;
    };
+   static std::filesystem::path FindTablePath(const std::filesystem::path& hologramPath, const std::filesystem::path& currentTablePath);
    static vector<Instance> s_instances;
    static std::mutex s_mutex; // Of the list and of the placements
    static std::atomic<size_t> s_drawnTriangles;
    static std::atomic<bool> s_shown;
+   static bool s_hasPendingTablePlacement;
+   static VRTableGrab::Placement s_pendingTablePlacement;
 
    enum class State
    {

@@ -2188,6 +2188,25 @@ void VRDevice::ResetView()
    SaveVRSettings(g_app->m_settings);
 }
 
+void VRDevice::PlaceAtHologram(const VRTableGrab::Placement& placement, const PinTable* const table)
+{
+   m_orientation = 0.f;
+   m_tableYaw = placement.yaw;
+   m_tablePitch = 0.f;
+   m_fitLockbar = false;
+   m_tableScale = clamp(placement.scale, VRTableGrab::MinScale, VRTableGrab::MaxScale);
+   const float scale = m_tableScale;
+   const float pivotCm = table ? 0.5f * VPUTOCM(scale * (table->m_bottom - 3.f * table->m_top)) : 0.f;
+   m_tablePos.x = clamp(placement.x, -500.f, 500.f);
+   m_tablePos.y = clamp(placement.y - LockbarToPlayfield - pivotCm, -500.f, 500.f);
+   m_tablePos.z = clamp(placement.height, -100.f, 100.f);
+   #if defined(ENABLE_XR)
+   m_headsetViewCentering = false;
+   m_controllerViewCentering = false;
+   #endif
+   m_worldDirty = true;
+}
+
 void VRDevice::SaveVRSettings(Settings& settings) const
 {
    settings.SetPlayerVR_Orientation(m_orientation, false);

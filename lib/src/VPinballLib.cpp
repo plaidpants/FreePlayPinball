@@ -141,7 +141,9 @@ void VPinballLib::AppIterate()
          return;
       }
 
-      PLOGI.printf("Game Loop stopping");
+      const bool switchingTable = g_pplayer && g_pplayer->GetCloseState() == Player::CS_SWITCH_TABLE;
+
+      PLOGI.printf("Game Loop stopping%s", switchingTable ? " (switching table)" : "");
 
       m_gameLoop = nullptr;
 
@@ -150,6 +152,27 @@ void VPinballLib::AppIterate()
 
       m_pTable->Release();
       m_pTable = nullptr;
+
+      if (switchingTable && !m_pendingTableSwitch.empty()) {
+         const std::filesystem::path nextTable = std::move(m_pendingTableSwitch);
+         m_pendingTableSwitch.clear();
+         PLOGI.printf("Switching to table: %s", nextTable.string().c_str());
+         if (LoadTable(nextTable.string()) == VPINBALL_STATUS_SUCCESS && m_pTable) {
+            new Player(m_pTable, Player::PlayMode::Play);
+            if (g_pplayer)
+               g_pplayer->GameLoop();
+            else {
+               PLOGE.printf("Failed to create Player for %s", nextTable.string().c_str());
+               m_pTable->Release();
+               m_pTable = nullptr;
+               SendEvent(VPINBALL_EVENT_PLAYER_CLOSED, nullptr);
+            }
+         }
+         else {
+            PLOGE.printf("Failed to load table for switch: %s", nextTable.string().c_str());
+            SendEvent(VPINBALL_EVENT_PLAYER_CLOSED, nullptr);
+         }
+      }
    }
 }
 
@@ -157,6 +180,7 @@ void VPinballLib::AppQuit()
 {
    // The app was closed by the system while playing, for example from the menu of the headset: close the table as usual, otherwise the scores and
    // settings saved by its machine would be lost, and the headset session would prevent the menu from starting again
+   m_pendingTableSwitch.clear();
    if (!m_gameLoop || !g_pplayer)
       return;
    PLOGI.printf("App closed while playing: closing the table");
@@ -528,6 +552,11 @@ VPINBALL_STATUS VPinballLib::Stop()
    m_pTable->QuitPlayer(Player::CS_CLOSE_APP);
 
    return VPINBALL_STATUS_SUCCESS;
+}
+
+void VPinballLib::RequestTableSwitch(const std::filesystem::path& tablePath)
+{
+   m_pendingTableSwitch = tablePath;
 }
 
 }

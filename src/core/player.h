@@ -305,7 +305,8 @@ public:
       CS_CLOSE_APP = 3,  // Close the application and get back to operating system
       CS_FORCE_STOP = 4, // Force close the application and get back to operating system
       CS_CLOSED = 5,     // Closing (or closed is called from another thread, but g_pplayer is null when closed)
-      CS_CLOSE_CAPTURE_SCREENSHOT = 6 // Close and capture screenshot for table image
+      CS_CLOSE_CAPTURE_SCREENSHOT = 6, // Close and capture screenshot for table image
+      CS_SWITCH_TABLE = 7 // Close current table and start another one without leaving VR
    };
    void SetCloseState(CloseState state) { if (m_closing != CS_CLOSED) m_closing = state; }
    CloseState GetCloseState() const { return m_closing; }

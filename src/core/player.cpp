@@ -284,6 +284,14 @@ Player::Player(PinTable *const table, const PlayMode playMode)
             delete m_vrDevice;
             m_vrDevice = nullptr;
          }
+         #if defined(ENABLE_BGFX)
+         else
+         {
+            VRTableGrab::Placement pendingPlacement;
+            if (HologramRoom::ConsumePendingTablePlacement(pendingPlacement))
+               m_vrDevice->PlaceAtHologram(pendingPlacement, m_ptable);
+         }
+         #endif
       }
    #endif
 
@@ -1478,6 +1486,7 @@ Player::~Player()
 
    // note if application exit was requested, and set the new closing state to CLOSED
    const bool appExitRequested = (m_closing == CS_CLOSE_APP);
+   const bool tableSwitchRequested = (m_closing == CS_SWITCH_TABLE);
    m_closing = CS_CLOSED;
    PLOGI << "Closing player...";
 
@@ -1751,7 +1760,8 @@ Player::~Player()
       PLOGI << ProcessMemory::Describe();
 
 #ifdef __LIBVPINBALL__
-   VPinballLib::VPinballLib::SendEvent(VPINBALL_EVENT_PLAYER_CLOSED, nullptr);
+   if (!tableSwitchRequested)
+      VPinballLib::VPinballLib::SendEvent(VPINBALL_EVENT_PLAYER_CLOSED, nullptr);
 #endif
 }
 

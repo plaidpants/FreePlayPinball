@@ -68,6 +68,7 @@ public:
    VPINBALL_STATUS ExtractTableScript(const string& tablePath);
    VPINBALL_STATUS Play();
    VPINBALL_STATUS Stop();
+   void RequestTableSwitch(const std::filesystem::path& tablePath);
    void SetGameLoop(std::function<void()> gameLoop) { m_gameLoop = gameLoop; }
 
    static void SetupStaticPlugins(MsgPI::MsgPluginManager& manager);
@@ -91,6 +92,7 @@ private:
    std::queue<SDL_Event> m_eventQueue;
    std::mutex m_eventMutex;
    bool m_captureInProgress = false;
+   std::filesystem::path m_pendingTableSwitch;
    CComObject<PinTable>* m_pTable = nullptr;
 };
 
