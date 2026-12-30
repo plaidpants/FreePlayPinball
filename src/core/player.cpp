@@ -3526,6 +3526,30 @@ void Player::IdentifyVRBackglassArtwork()
             && lo.x > m_ptable->m_left - 0.6f * tableWidth && hi.x < m_ptable->m_right + 0.6f * tableWidth)
             segments.push_back(part);
       }
+      if (segments.size() < 42)
+      {
+         // Or with images of the size of a whole digit for each of its segments, standing at the same place: at least 6 digits of 7 segments.
+         // The sizes may also differ, but only a display needs hundreds of them (lamps behind the glass are a few dozens)
+         vector<const IEditable *> digits;
+         vector<std::pair<Vertex3Ds, int>> places;
+         for (const auto &[flasher, area, bottom] : backboxFlashers)
+         {
+            if (area > 0.02f * tableWidth * tableWidth)
+               continue;
+            digits.push_back(flasher);
+            const Vertex2D center = flasher->m_curve.GetCenter();
+            const Vertex3Ds place(center.x, center.y, flasher->m_d.m_height);
+            const auto it = std::ranges::find_if(places, [&](const auto &other) { return fabsf(other.first.x - place.x) < 1.f && fabsf(other.first.y - place.y) < 1.f && fabsf(other.first.z - place.z) < 1.f; });
+            if (it == places.end())
+               places.emplace_back(place, 1);
+            else
+               it->second++;
+         }
+         const auto nDigits = std::ranges::count_if(places, [](const auto &place) { return place.second >= 7; });
+         PLOGI << digits.size() << " small flashers in the backbox at " << places.size() << " places, " << nDigits << " of them seem to be digits";
+         if (nDigits >= 6 || digits.size() >= 200)
+            segments = std::move(digits);
+      }
       if (segments.size() >= 42)
       {
          m_tableVRSegments = std::move(segments);
