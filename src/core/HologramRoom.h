@@ -117,16 +117,27 @@ private:
    float GetLevel(const RecordedPart& recorded) const;
    bool Capture(); // Returns true when everything was captured
    void CapturePart(RecordedPart& recorded);
-   void CaptureShape(IEditable* part);
+   void CaptureShape(RecordedPart& recorded);
    void AddParts(HologramSource::Part&& target, const RecordedPart& recorded);
-   int m_colorChanges = 0, m_imageChanges = 0, m_transmitted = 0;
-   struct Cover3D
+   int m_colorChanges = 0, m_imageChanges = 0, m_transmitted = 0, m_covers = 0;
+   // Lights which are seen through transparent parts (inserts, plastics, ramps)
+   struct Transmitter
    {
-      Vertex3Ds low, high;
-      float order, transmission;
+      size_t part; // Index in m_parts
+      const Light* light;
+      float peak = -1.f; // Highest level
    };
-   vector<Cover3D> m_covers; // Transparent parts, through which lights are seen
-   int GetImage(class Texture* texture);
+   vector<Transmitter> m_transmitters;
+   void AddTransmittedLights(const HologramSource::Part& cover, const Matrix3D& toPlayfield, class Texture* image, float below);
+   enum class ImageUse
+   {
+      Color,
+      Embossed, // With the relief of its normal map
+      Transmission // How much it lets the light through
+   };
+   int GetImage(class Texture* texture, ImageUse use = ImageUse::Color, class Texture* normalMap = nullptr);
+   std::map<std::tuple<class Texture*, ImageUse, class Texture*>, int> m_imageIndices;
+   int CaptureBackglass(float width, float height, float& light); // Returns the index of the image, or -1
    void Build();
    void Notify(const string& message, int lengthMs);
 
@@ -139,7 +150,6 @@ private:
    float m_surfaceLight = 1.f;
    Matrix3D m_toHologram; // From the tracking space of the headset, in VP units
    std::unique_ptr<HologramSource> m_source;
-   vector<Texture*> m_images;
    std::map<std::array<int, 7>, int> m_spots; // Image of the lights of each color
    struct Cover // Last image used by a light, only used by the builder
    {

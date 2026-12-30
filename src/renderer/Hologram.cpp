@@ -16,7 +16,7 @@
 namespace
 {
 
-constexpr uint32_t FileMagic = 0x34485046; // FPH4
+constexpr uint32_t FileMagic = 0x35485046; // FPH5
 
 float ToSRGB(const float v)
 {
@@ -260,6 +260,7 @@ struct Mesh
    std::vector<float> positions; // 3 per vertex
    std::vector<float> normals; // 3 per vertex, average of the merged vertices
    std::vector<float> uvs; // 2 per vertex
+   std::vector<float> weights; // 1 per vertex, or empty
    std::vector<unsigned int> indices;
    std::array<std::vector<unsigned int>, Hologram::DetailCount> details; // Use the same vertices
    std::vector<unsigned int> simplified;
@@ -354,6 +355,9 @@ void PrepareMesh(const HologramSource::Part& part, Mesh& mesh)
    mesh.positions.assign(count * 3, 0.f);
    mesh.normals.assign(count * 3, 0.f);
    mesh.uvs.assign(count * 2, 0.f);
+   const bool hasWeights = !part.weights.empty() && part.weights.size() == sourceCount;
+   if (hasWeights)
+      mesh.weights.assign(count, 0.f);
    for (size_t i = 0; i < sourceCount; i++)
    {
       const unsigned int to = remap[i];
@@ -367,6 +371,8 @@ void PrepareMesh(const HologramSource::Part& part, Mesh& mesh)
          if (std::isfinite(normal))
             mesh.normals[to * 3 + c] += normal;
       }
+      if (hasWeights && std::isfinite(part.weights[i]))
+         mesh.weights[to] = std::clamp(part.weights[i], 0.f, 1.f);
       mesh.uvs[to * 2] = keys[i].u;
       mesh.uvs[to * 2 + 1] = keys[i].v;
    }
@@ -417,10 +423,18 @@ void SimplifyMesh(Mesh& mesh, const float error)
    if (!(extent > 0.f) || !std::isfinite(extent))
       return;
    const float weight = std::isfinite(mesh.worldPerUV) ? 0.25f * mesh.worldPerUV / extent : 0.f; // The image may slide a bit more
-   const float weights[2] = { weight, weight };
+   std::vector<float> attributes;
+   if (!mesh.weights.empty())
+   {
+      attributes.reserve(vertexCount * 3);
+      for (size_t i = 0; i < vertexCount; i++)
+         attributes.insert(attributes.end(), { mesh.uvs[i * 2], mesh.uvs[i * 2 + 1], mesh.weights[i] });
+   }
+   const float weights[3] = { weight, weight, 0.02f / extent }; // Moved by 1 mm when the light changes by 5 %
+   const size_t attributeCount = attributes.empty() ? 2 : 3;
    std::vector<unsigned int> result(source.size());
-   const size_t count = meshopt_simplifyWithAttributes(result.data(), source.data(), source.size(), mesh.positions.data(), vertexCount, 3 * sizeof(float), mesh.uvs.data(),
-      2 * sizeof(float), weights, 2, nullptr, 0, error, meshopt_SimplifyErrorAbsolute, nullptr);
+   const size_t count = meshopt_simplifyWithAttributes(result.data(), source.data(), source.size(), mesh.positions.data(), vertexCount, 3 * sizeof(float),
+      attributes.empty() ? mesh.uvs.data() : attributes.data(), attributeCount * sizeof(float), weights, attributeCount, nullptr, 0, error, meshopt_SimplifyErrorAbsolute, nullptr);
    if (count == 0 || count >= source.size())
       return;
    result.resize(count);
@@ -544,6 +558,7 @@ std::shared_ptr<Hologram> HologramBuilder::Build(HologramSource& source, const s
       PrepareMesh(part, mesh);
       part.ownVertices = {};
       part.ownIndices = {};
+      part.weights = {};
       if (mesh.indices.empty() || !(mesh.area > 0.f))
          continue;
       float low[3] = { FLT_MAX, FLT_MAX, FLT_MAX }, high[3] = { -FLT_MAX, -FLT_MAX, -FLT_MAX };
@@ -584,15 +599,13 @@ std::shared_ptr<Hologram> HologramBuilder::Build(HologramSource& source, const s
       // Still too many: drop the parts which are small for what they cost
       if (size_t total = countTriangles(); total > source.maxTriangles[detail])
       {
-         std::vector<size_t> order(meshes.size());
-         std::iota(order.begin(), order.end(), 0);
-         const auto value = [&](const size_t i)
-         {
-            const HologramSource::Part& part = source.parts[meshes[i].part];
-            return meshes[i].area * (part.additive ? 0.3f : 1.f) / static_cast<float>(meshes[i].GetIndices().size());
-         };
-         std::ranges::sort(order, [&](const size_t a, const size_t b) { return value(a) < value(b); });
-         for (const size_t i : order)
+         // The values are computed once: the engine is built with approximate math, where computing them again when comparing may give another result.
+         // The order would then be inconsistent, which makes std::sort read out of the list
+         std::vector<std::pair<float, size_t>> order(meshes.size());
+         for (size_t i = 0; i < meshes.size(); i++)
+            order[i] = { meshes[i].area * (source.parts[meshes[i].part].additive ? 0.3f : 1.f) / static_cast<float>(std::max<size_t>(meshes[i].GetIndices().size(), 1)), i };
+         std::ranges::stable_sort(order, [](const auto& a, const auto& b) { return a.first < b.first; });
+         for (const auto& [value, i] : order)
          {
             if (total <= source.maxTriangles[detail])
                break;
@@ -610,6 +623,7 @@ std::shared_ptr<Hologram> HologramBuilder::Build(HologramSource& source, const s
    // Lamps: parts whose level always changes the same way share one, the difference of brightness being in their vertices
    hologram->m_lamps.emplace_back();
    std::vector<float> partLight(source.parts.size(), 1.f);
+   size_t replacedLamps = 0;
    {
       struct Candidate
       {
@@ -685,23 +699,25 @@ std::shared_ptr<Hologram> HologramBuilder::Build(HologramSource& source, const s
          {
             // No room left: use the closest one of the same kind
             lamp = 0;
+            replacedLamps++;
             float best = FLT_MAX;
             for (size_t l = 0; l < hologram->m_lamps.size(); l++)
             {
                const Hologram::Lamp& other = hologram->m_lamps[l];
                if (other.additive != candidate.lamp.additive || other.ambient != candidate.lamp.ambient || std::fabs(other.opacity - candidate.lamp.opacity) > 0.25f || (other.modulate > 0.f) != (candidate.lamp.modulate > 0.f))
                   continue;
-               float distance = 0.f;
+               float distance = 0.f, total = 0.f; // Relative to the light they give: otherwise, a lamp which is always off would be a good match for one which flashes a few times
                for (size_t s = 0; s < hologram->m_sampleCount; s++)
                {
                   const size_t channelsA = candidate.lamp.levels.size() / hologram->m_sampleCount, channelsB = other.levels.size() / hologram->m_sampleCount;
                   for (size_t c = 0; c < 3; c++)
                   {
                      const float a = channelsA == 0 ? 1.f : static_cast<float>(candidate.lamp.levels[s * channelsA + c % channelsA]) / 255.f, b = channelsB == 0 ? 1.f : static_cast<float>(other.levels[s * channelsB + c % channelsB]) / 255.f;
-                     distance += std::fabs(a - b) / 3.f;
+                     distance += std::fabs(a - b);
+                     total += a + b;
                   }
                }
-               distance = distance / static_cast<float>(hologram->m_sampleCount) + std::fabs(candidate.lamp.r - other.r) + std::fabs(candidate.lamp.g - other.g) + std::fabs(candidate.lamp.b - other.b);
+               distance = 2.f * distance / std::max(total, 0.001f) + std::fabs(candidate.lamp.r - other.r) + std::fabs(candidate.lamp.g - other.g) + std::fabs(candidate.lamp.b - other.b);
                if (distance < best)
                {
                   best = distance;
@@ -863,8 +879,9 @@ std::shared_ptr<Hologram> HologramBuilder::Build(HologramSource& source, const s
       {
          float sum = 0.f;
          for (size_t i = 0; i < part.material.size(); i++)
-            sum += std::fabs(part.material[i] - other[i]) * (i == 3 ? 0.f : i == 7 ? 10.f : 100.f);
-         return sum + std::fabs(std::log2(std::max(part.material[3], 1.f)) - std::log2(std::max(other[3], 1.f)));
+            sum += i == 3 ? 0.f : std::fabs(part.material[i] - other[i]) * (i == 7 ? 10.f : 100.f);
+         const float unlit = std::floor(part.material[3]), otherUnlit = std::floor(other[3]);
+         return sum + 10.f * std::fabs((part.material[3] - unlit) - (other[3] - otherUnlit)) + 0.1f * std::fabs(unlit - otherUnlit);
       };
       auto& materials = hologram->m_materials;
       const auto closest = std::ranges::min_element(materials, {}, difference);
@@ -939,7 +956,10 @@ std::shared_ptr<Hologram> HologramBuilder::Build(HologramSource& source, const s
                vertex.z = p[2];
                vertex.lamp = static_cast<float>(mesh.lamp);
                vertex.light = partLight[mesh.part] * region.range * (1.f - part.shade * 0.5f * (1.f - std::clamp(mesh.normals[static_cast<size_t>(index) * 3 + 1], -1.f, 1.f)));
-               vertex.pull = part.additive ? 1.f : 0.f;
+               if (!mesh.weights.empty())
+                  vertex.light *= mesh.weights[index];
+               // Lit tubes are often in the walls of a ramp: they must not go through it now that both were reduced
+               vertex.pull = part.additive || (part.pass == Hologram::Opaque && !part.levels.empty() && partLight[mesh.part] > 1.3f) ? 1.f : 0.f;
                if (Hologram::HasMaterial(part.pass))
                {
                   // Octahedral encoding, 12 bits for each axis: exact in a float
@@ -999,9 +1019,9 @@ std::shared_ptr<Hologram> HologramBuilder::Build(HologramSource& source, const s
    std::array<size_t, Hologram::PassCount> nearCount {};
    for (const Hologram::Run& run : hologram->m_runs[Hologram::Near])
       nearCount[run.pass] += run.count;
-   report = std::format("{} k triangles -> {} / {} / {} k (first: {} k solid, {} k lit, {} k cut out, {} k transparent, {} k glow, {} k light; {} / {} / {} calls, {} materials), {} k vertices, error {:.1f} / {:.1f} / {:.1f} mm, {} parts kept, {} / {} / {} dropped, {} lamps, {} images in {} areas at {:.0f} pixels per meter, {} not readable, {} samples",
+   report = std::format("{} k triangles -> {} / {} / {} k (first: {} k solid, {} k lit, {} k cut out, {} k transparent, {} k glow, {} k light; {} / {} / {} calls, {} materials), {} k vertices, error {:.1f} / {:.1f} / {:.1f} mm, {} parts kept, {} / {} / {} dropped, {} lamps ({} replaced), {} images in {} areas at {:.0f} pixels per meter, {} not readable, {} samples",
       sourceTriangles / 1000, hologram->GetTriangleCount(Hologram::Near) / 1000, hologram->GetTriangleCount(Hologram::Medium) / 1000, hologram->GetTriangleCount(Hologram::Far) / 1000, nearCount[0] / 3000, nearCount[1] / 3000, nearCount[2] / 3000,
-      nearCount[3] / 3000, nearCount[4] / 3000, nearCount[5] / 3000, hologram->m_runs[0].size(), hologram->m_runs[1].size(), hologram->m_runs[2].size(), hologram->m_materials.size(), hologram->m_vertices.size() / 1000, 1000.f * errors[0], 1000.f * errors[1], 1000.f * errors[2], meshes.size(), dropped[0], dropped[1], dropped[2], hologram->m_lamps.size() - 1, source.images.size(), regions.size(), low, unreadable,
+      nearCount[3] / 3000, nearCount[4] / 3000, nearCount[5] / 3000, hologram->m_runs[0].size(), hologram->m_runs[1].size(), hologram->m_runs[2].size(), hologram->m_materials.size(), hologram->m_vertices.size() / 1000, 1000.f * errors[0], 1000.f * errors[1], 1000.f * errors[2], meshes.size(), dropped[0], dropped[1], dropped[2], hologram->m_lamps.size() - 1, replacedLamps, source.images.size(), regions.size(), low, unreadable,
       hologram->m_sampleCount);
    return hologram;
 }

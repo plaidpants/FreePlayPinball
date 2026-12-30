@@ -15,7 +15,7 @@ $output v_texcoord0, v_color0
 uniform mat4 matWorld;
 uniform mat4 matRotViewProj[2];
 uniform vec4 cameraPosWorld[2];
-uniform vec4 hologramLamps[129]; // The last one holds the distance to move towards the viewer in x, see fs_hologram for the others
+uniform vec4 hologramLamps[257]; // The last one holds the distance to move towards the viewer in x
 
 void main()
 {
@@ -33,7 +33,7 @@ void main()
 	v_worldPos = wpos_rel;
 	v_color0 = vec4(lamp.rgb * (fract(a_normal.y) * 256.0), floor(a_normal.y) + 0.998 * saturate(lamp.a)); // Index of the material + opacity
 #else
-	wpos_rel *= max(0.5, 1.0 - a_normal.z * hologramLamps[128].x / max(length(wpos_rel), 0.001)); // Same place on the screen, but closer
+	wpos_rel *= max(0.5, 1.0 - a_normal.z * hologramLamps[256].x / max(length(wpos_rel), 0.001)); // Same place on the screen, but closer
 	v_color0 = vec4(lamp.rgb * a_normal.y, lamp.a); // Alpha is the opacity, or how much is amplified for lights which do so
 #endif
 	gl_Position = mul(matRotViewProj[gl_InstanceID], vec4(wpos_rel, 1.0));

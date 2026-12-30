@@ -15,8 +15,7 @@ SAMPLER2D(tex_base_color, 0);
 #ifdef LIT
 SAMPLER2D(tex_env, 1);
 SAMPLER2D(tex_diffuse_env, 2);
-uniform vec4 hologramLamps[129]; // The last one holds the light which does not come from the environment (y), brightness of the environment (z), height of its image (w)
-uniform vec4 hologramMaterials[128]; // See Hologram::Material
+uniform vec4 hologramMaterials[129]; // See Hologram::Material. The last one holds the light which does not come from the environment (y), brightness of the environment (z), height of its image (w)
 
 vec3 fresnel(const vec3 spec, const float LdotH, const float edge)
 {
@@ -36,9 +35,11 @@ vec3 shade(const vec3 base, const float opacity, const int id, const vec3 V, vec
 		return base;
 	const bool isMetal = flags == 1.0;
 	const float edge = isMetal ? 1.0 : (coat.w - flags) * (1.0 / 0.99);
-	const float other = hologramLamps[128].y;
-	const float envScale = hologramLamps[128].z;
-	const float height = hologramLamps[128].w;
+	const float unlit = floor(gloss.w) * (1.0 / 63.0);
+	const float power = exp2((gloss.w - floor(gloss.w)) * (10.0 / 0.99) + 1.0);
+	const float other = hologramMaterials[128].y * (1.0 - unlit);
+	const float envScale = hologramMaterials[128].z;
+	const float height = hologramMaterials[128].w;
 	float NdotV = dot(N, V);
 	if (NdotV < 0.0)
 	{
@@ -48,7 +49,7 @@ vec3 shade(const vec3 base, const float opacity, const int id, const vec3 V, vec
 	NdotV = min(NdotV, 1.0);
 	const vec3 glossy = isMetal ? base : gloss.rgb * opacity;
 	const float NdotL = max(N.y, 0.0);
-	vec3 color = glossy * (0.4 * other);
+	vec3 color = glossy * (0.4 * other) + base * (2.0 * unlit); // There are 2 lights, and each of them is replaced by the color of the part
 	if (!isMetal)
 		color += base * (texture2DLod(tex_diffuse_env, ray_to_equirectangular_uv(vec3(N.x, N.z, N.y)), 0.0).rgb * envScale + vec3_splat(other * (0.4 + 0.6 * NdotL)));
 	const vec3 R = (2.0 * NdotV) * N - V;
@@ -59,9 +60,9 @@ vec3 shade(const vec3 base, const float opacity, const int id, const vec3 V, vec
 		{
 			const vec3 H = normalize(V + vec3(0.0, 1.0, 0.0));
 			const float LdotH = max(H.y, 0.1);
-			color += fresnel(glossy, LdotH, edge * opacity) * (0.6 * other * (gloss.w + 1.0) / (8.0 * LdotH) * pow(max(dot(N, H), 0.0), gloss.w));
+			color += fresnel(glossy, LdotH, edge * opacity) * (0.6 * other * (power + 1.0) / (8.0 * LdotH) * pow(max(dot(N, H), 0.0), power));
 		}
-		const float mip = min(log2(height * sqrt(3.0)) - 0.5 * log2(gloss.w + 1.0), log2(height) - 1.0);
+		const float mip = min(log2(height * sqrt(3.0)) - 0.5 * log2(power + 1.0), log2(height) - 1.0);
 		color += glossy * (texture2DLod(tex_env, uv, mip).rgb * envScale);
 	}
 	BRANCH if (max(coat.r, max(coat.g, coat.b)) > 0.0)

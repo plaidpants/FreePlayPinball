@@ -54,9 +54,9 @@ public:
       DetailCount
    };
 
-   static constexpr size_t MaxLamps = 128; // See vs_hologram.sc. The first one is always fully lit
+   static constexpr size_t MaxLamps = 256; // See vs_hologram.sc. The first one is always fully lit
    static constexpr size_t MaxMaterials = 64;
-   using Material = std::array<float, 8>; // Glossy color, exponent of its reflections; clearcoat color, 0.99 * edge + 1 for metal + 2 when it is not lit
+   using Material = std::array<float, 8>; // Glossy color, 0.99 * roughness (as edited) + how much it is lit by itself * 63 (integer); clearcoat color, 0.99 * edge + 1 for metal + 2 when it is not lit
    static constexpr unsigned int AtlasSize = 4096;
    static constexpr float SampleRate = 20.f; // Per second
 
@@ -137,6 +137,7 @@ struct HologramSource
       size_t indexCount = 0;
       std::vector<float> ownVertices;
       std::vector<unsigned int> ownIndices;
+      std::vector<float> weights; // Brightness of each vertex, or empty when it is the same everywhere
       std::array<float, 12> world {}; // To the space of the hologram: 3 axis, then translation
 
       int image = -1; // Only its color otherwise
