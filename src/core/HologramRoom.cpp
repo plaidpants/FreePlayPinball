@@ -41,6 +41,7 @@ std::atomic<bool> HologramRoom::s_shown = false;
 namespace
 {
 
+constexpr float MaxBrightness = 16.f; // Of lamps
 constexpr float VPUToMeters = static_cast<float>(0.0254 * 1.0625 / 50.);
 
 std::filesystem::path GetFolder() { return g_app->m_fileLocator.GetAppPath(FileLocator::AppSubFolder::Preferences) / "holograms"; }
@@ -629,6 +630,7 @@ void HologramRoom::StartRecording()
    m_parts.clear();
    m_spots.clear();
    m_imageIndices.clear();
+   m_imagePairs.clear();
    m_colorChanges = m_imageChanges = m_transmitted = m_covers = 0;
    m_transmitters.clear();
    m_source = std::make_unique<HologramSource>();
@@ -748,7 +750,7 @@ float HologramRoom::GetLevel(const RecordedPart& recorded) const
          const float alpha = max(0.f, withLightmap(primitive->m_d.m_alpha) * 0.01f);
          return alpha * alpha; // The color is already multiplied by the opacity, see Primitive::Render
       }
-      const float unlit = clamp(primitive->m_d.m_disableLightingTop, 0.f, 100.f); // The opacity is recorded apart
+      const float unlit = clamp(primitive->m_d.m_disableLightingTop, 0.f, 5000.f); // The opacity is recorded apart
       return 2.f * unlit + max(0.f, 1.f - unlit) * (m_surfaceLight - m_environmentLight) + m_environmentLight;
    }
    case PartKind::Flasher:
@@ -757,14 +759,14 @@ float HologramRoom::GetLevel(const RecordedPart& recorded) const
       if (!flasher->m_d.m_isVisible || (flasher->m_lockedByLS && !flasher->m_inPlayState))
          return 0.f;
       const float level = max(0.f, withLightmap(static_cast<float>(flasher->m_d.m_alpha)) * 0.01f * flasher->m_d.m_intensity_scale);
-      return recorded.additive ? min(level, 20.f) : min(level, 1.f);
+      return recorded.additive ? min(level, 1000.f) : min(level, 1.f);
    }
    case PartKind::Light:
    {
       const Light* const light = static_cast<Light*>(recorded.part);
       if (!light->m_d.m_visible)
          return 0.f;
-      return clamp(light->m_currentIntensity, 0.f, 200.f);
+      return clamp(light->m_currentIntensity, 0.f, 100000.f); // Tables use very high values, together with a fast falloff
    }
    default: return 1.f;
    }
@@ -1137,6 +1139,9 @@ int HologramRoom::GetImage(Texture* const texture, const ImageUse use, Texture* 
 // Flashers with 2 images, see fs_flasher
 int HologramRoom::GetImage(Texture* const imageA, Texture* const imageB, const int filter, const float amount)
 {
+   const auto [it, isNew] = m_imagePairs.try_emplace({ imageA, imageB, filter, amount }, static_cast<int>(m_source->images.size()));
+   if (!isNew)
+      return it->second;
    m_source->images.push_back({ [imageA, imageB, filter, amount](std::vector<uint8_t>& pixels, unsigned int& width, unsigned int& height, float& range)
       {
          const std::shared_ptr<const BaseTexture> a = BaseTexture::CreateFromData(imageA->GetFileRaw(), imageA->GetFileSize()), b = BaseTexture::CreateFromData(imageB->GetFileRaw(), imageB->GetFileSize());
@@ -1174,7 +1179,7 @@ int HologramRoom::GetImage(Texture* const imageA, Texture* const imageB, const i
             pixels[i] = i % 4 == 3 ? static_cast<uint8_t>(min(result[i], 1.f) * 255.f + 0.5f) : ToSRGB(result[i] / range);
          return true;
       } });
-   return static_cast<int>(m_source->images.size()) - 1;
+   return it->second;
 }
 
 // Picture shown in the backglass, which may be made by a plugin from many images: they are kept, then put together while building
@@ -1620,9 +1625,19 @@ void HologramRoom::CapturePart(RecordedPart& recorded)
       Texture* const cover = data.m_BulbLight ? nullptr : m_player->m_ptable->GetImage(data.m_szImage);
       if (cover == nullptr)
       {
-         u0 = data.m_vCenter.x - falloff;
-         v0 = data.m_vCenter.y - falloff;
-         uSize = vSize = 2.f * falloff;
+         // Everything which is lit is in the image, even when the shape is larger than the falloff
+         float radius = 0.f;
+         for (const RenderVertex& v : outline)
+            radius = max(radius, max(fabsf(v.x - data.m_vCenter.x), fabsf(v.y - data.m_vCenter.y)));
+         const int sizeStep = max(0, static_cast<int>(ceilf(log2f(max(radius / falloff, 1.f)) * 2.f - 0.001f)));
+         const float ratio = exp2f(0.5f * static_cast<float>(sizeStep));
+         u0 = data.m_vCenter.x - ratio * falloff;
+         v0 = data.m_vCenter.y - ratio * falloff;
+         uSize = vSize = 2.f * ratio * falloff;
+         // What is brighter than white is cut: bright lamps with a fast falloff would only be a dot with 8 bits per color
+         const float peakLevel = max(*std::ranges::max_element(target.levels), 0.0001f);
+         const int brightnessStep = max(0, static_cast<int>(floorf(log2f(peakLevel / MaxBrightness) * 4.f)));
+         const float gain = exp2f(0.25f * static_cast<float>(brightnessStep));
          if (data.m_BulbLight)
          {
             target.pass = Hologram::Glow;
@@ -1631,32 +1646,35 @@ void HologramRoom::CapturePart(RecordedPart& recorded)
          else
          {
             target.pass = Hologram::Blend;
-            target.light = 0.3f;
          }
+         target.light = 1.f / gain;
          // The same spot is used by all the lights of this color
-         const std::array<int, 7> key { isWhite ? 0 : static_cast<int>(data.m_color), isWhite ? 0 : static_cast<int>(data.m_color2), static_cast<int>(power * 100.f), isWhite ? 1 : 0, static_cast<int>(height * 50.f), 0, 0 };
+         const std::array<int, 7> key { isWhite ? 0 : static_cast<int>(data.m_color), isWhite ? 0 : static_cast<int>(data.m_color2), static_cast<int>(power * 100.f), isWhite ? 1 : 0, static_cast<int>(height * 50.f), sizeStep, brightnessStep };
          const auto it = m_spots.find(key);
          if (it != m_spots.end())
             target.image = it->second;
          else
          {
             target.image = m_spots[key] = static_cast<int>(m_source->images.size());
-            m_source->images.push_back({ [getColor](std::vector<uint8_t>& pixels, unsigned int& width, unsigned int& height, float& range)
+            m_source->images.push_back({ [getColor, ratio, gain](std::vector<uint8_t>& pixels, unsigned int& width, unsigned int& height, float& range)
                {
-                  width = height = 64;
+                  width = height = ratio > 2.f ? 128 : 64;
+                  const float middle = 0.5f * static_cast<float>(width - 1);
                   range = 1.f;
                   pixels.assign(static_cast<size_t>(width) * height * 4, 255);
                   for (unsigned int y = 0; y < height; y++)
                      for (unsigned int x = 0; x < width; x++)
                      {
-                        const vec3 color = getColor(hypotf(static_cast<float>(x) - 31.5f, static_cast<float>(y) - 31.5f) / 31.f);
+                        const vec3 plain = getColor(hypotf(static_cast<float>(x) - middle, static_cast<float>(y) - middle) / (middle - 0.5f) * ratio);
+                        const float light = max(plain.x, max(plain.y, plain.z)) * gain, scale = light > 1.f ? gain / light : gain;
+                        const vec3 color(plain.x * scale, plain.y * scale, plain.z * scale);
                         uint8_t* const to = &pixels[(static_cast<size_t>(y) * width + x) * 4];
                         to[0] = ToSRGB(color.x);
                         to[1] = ToSRGB(color.y);
                         to[2] = ToSRGB(color.z);
                      }
                   return true;
-               }, 64 });
+               }, ratio > 2.f ? 128u : 64u });
          }
       }
       else
@@ -1770,7 +1788,7 @@ void HologramRoom::AddTransmittedLights(const HologramSource::Part& cover, const
       const float distance = hypotf(x - clamp(x, low.x, high.x), y - clamp(y, low.y, high.y));
       if (transmitter.peak <= 0.f || distance >= data.m_falloff || z > high.z + 30.f || z < low.z - 150.f)
          continue;
-      const float strength = transmitter.peak * data.m_transmissionScale * (1.f - clamp(data.m_modulate_vs_add, 0.f, 1.f)) * transmission * getLight(data, distance);
+      const float strength = transmitter.peak * data.m_transmissionScale * transmission * getLight(data, distance); // The light which is transmitted is only added: its modulation is not used, see Light::Render
       if (strength > 0.01f)
          lights.emplace_back(strength, i);
    }
@@ -1780,7 +1798,7 @@ void HologramRoom::AddTransmittedLights(const HologramSource::Part& cover, const
    std::ranges::stable_sort(lights, [](const auto& a, const auto& b) { return a.first > b.first; });
    const vec3 base(sqrtf(max(cover.color[0], 0.f)), sqrtf(max(cover.color[1], 0.f)), sqrtf(max(cover.color[2], 0.f)));
    const int imageIndex = GetImage(image, ImageUse::Transmission);
-   const size_t count = min(lights.size(), static_cast<size_t>(isSmall ? 4 : 24));
+   const size_t count = min(lights.size(), static_cast<size_t>(isSmall ? 4 : 64));
    for (size_t l = 0; l < count && lights[l].first > 0.04f * lights[0].first; l++)
    {
       const Transmitter& transmitter = m_transmitters[lights[l].second];
@@ -1795,8 +1813,10 @@ void HologramRoom::AddTransmittedLights(const HologramSource::Part& cover, const
       target.levels = m_parts[transmitter.part].levels;
       vector<unsigned int> remap(vertexCount, ~0u);
       vector<float> weights(vertexCount);
+      // What is brighter than white is cut, to keep some precision for the falloff
+      const float full = transmitter.peak, brightest = min(full, max(MaxBrightness / max(data.m_transmissionScale, 0.01f), 0.01f));
       for (size_t i = 0; i < vertexCount; i++)
-         weights[i] = getLight(data, hypotf(positions[i].x - data.m_vCenter.x, positions[i].y - data.m_vCenter.y));
+         weights[i] = min(1.f, full / brightest * getLight(data, hypotf(positions[i].x - data.m_vCenter.x, positions[i].y - data.m_vCenter.y)));
       for (size_t t = 0; t < indexCount; t += 3)
       {
          const unsigned int* const triangle = indices + t;
@@ -1832,7 +1852,7 @@ void HologramRoom::AddTransmittedLights(const HologramSource::Part& cover, const
       const bool isChanging = recorded.colors.size() > 1; // Then given for each sample
       if (peak <= 0.f && !isChanging)
          continue;
-      target.light = data.m_transmissionScale * (1.f - clamp(data.m_modulate_vs_add, 0.f, 1.f)) * transmission * (isChanging ? 1.f : peak);
+      target.light = brightest / full * data.m_transmissionScale * transmission * (isChanging ? 1.f : peak);
       if (!isChanging)
       {
          target.color[0] = color.x / peak;

@@ -139,6 +139,7 @@ private:
    int GetImage(class Texture* texture, ImageUse use = ImageUse::Color, class Texture* normalMap = nullptr);
    std::map<std::tuple<class Texture*, ImageUse, class Texture*>, int> m_imageIndices;
    int GetImage(class Texture* imageA, class Texture* imageB, int filter, float amount);
+   std::map<std::tuple<class Texture*, class Texture*, int, float>, int> m_imagePairs;
    int CaptureBackglass(float width, float height, float& light); // Returns the index of the image, or -1
    void Build();
    void Notify(const string& message, int lengthMs);

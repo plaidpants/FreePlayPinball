@@ -936,7 +936,7 @@ std::shared_ptr<Hologram> HologramBuilder::Build(HologramSource& source, const s
       std::vector<size_t> meshes;
    };
    std::vector<Group> groups;
-   constexpr size_t maxGroups[Hologram::DetailCount] = { 64, 24, 8 };
+   constexpr size_t maxGroups[Hologram::DetailCount] = { 64, 48, 20 };
    std::vector<std::pair<float, size_t>> sorted;
    for (size_t m = 0; m < meshes.size(); m++)
       if (const HologramSource::Part& part = source.parts[meshes[m].part]; part.pass >= Hologram::Alpha && !meshes[m].details[detail].empty())
