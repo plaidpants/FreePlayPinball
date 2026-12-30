@@ -33,13 +33,17 @@ public:
    // How triangles are drawn, in the order of the indices
    enum Pass
    {
-      Opaque,
-      Metal, // Reflects the environment. 'pull' holds the direction of the surface, and 'light' both its roughness and its brightness (see vs_hologram.sc)
+      Opaque, // Constant light
+      Lit, // Lit by the room with a material, see fs_hologram.sc
       Cutout, // Either opaque or fully transparent, depending on the image
+      // Transparent ones, drawn in the order of the parts
+      Alpha, // Same as Lit, but transparent. Hides what is drawn afterwards behind it, as the player does
       Glow, // Light which also amplifies what is under it, so that the color of an insert or of the playfield is kept (same formula as the lights of the player)
-      Blend, // Transparent, or light which is added
+      Blend, // Transparent with a constant light, or light which is added
       PassCount
    };
+   static bool HasMaterial(const int pass) { return pass == Lit || pass == Alpha; }
+
 
    // The same shape with less and less triangles, all of them using the same vertices
    enum Detail
@@ -51,6 +55,8 @@ public:
    };
 
    static constexpr size_t MaxLamps = 128; // See vs_hologram.sc. The first one is always fully lit
+   static constexpr size_t MaxMaterials = 64;
+   using Material = std::array<float, 8>; // Glossy color, exponent of its reflections; clearcoat color, 0.99 * edge + 1 for metal + 2 when it is not lit
    static constexpr unsigned int AtlasSize = 4096;
    static constexpr float SampleRate = 20.f; // Per second
 
@@ -59,6 +65,7 @@ public:
       float r = 1.f, g = 1.f, b = 1.f;
       bool additive = false; // Otherwise the level is also the opacity
       float modulate = 0.f; // For Glow: part of the light which amplifies what is under it, instead of being added
+      float opacity = 0.f; // When it is constant, otherwise 0
       bool ambient = false; // Only lit by the room, whose brightness is then applied
       std::vector<uint8_t> levels; // For each sample, either a level or a color. Square root of the value, 255 being the highest one
    };
@@ -77,7 +84,13 @@ public:
    std::string m_name;
    std::vector<Vertex> m_vertices;
    std::vector<unsigned int> m_indices; // For each level of detail, for each pass
-   std::array<std::array<unsigned int, PassCount>, DetailCount> m_indexCount {};
+   struct Run // Drawn with a single call
+   {
+      uint32_t pass = 0;
+      uint32_t count = 0; // Indices
+   };
+   std::array<std::vector<Run>, DetailCount> m_runs;
+   std::vector<Material> m_materials;
    std::array<float, DetailCount> m_pull {}; // Meters
    std::vector<Lamp> m_lamps;
    size_t m_sampleCount = 0;
@@ -95,8 +108,8 @@ public:
    size_t GetTriangleCount(const Detail detail) const
    {
       size_t count = 0;
-      for (const unsigned int indices : m_indexCount[detail])
-         count += indices / 3;
+      for (const Run& run : m_runs[detail])
+         count += run.count / 3;
       return count;
    }
 
@@ -137,7 +150,9 @@ struct HologramSource
       std::vector<float> levels; // For each sample, or empty if constant
       std::vector<float> colors; // 3 values for each sample when the color changes, replacing 'color'
       bool ambient = false; // See Hologram::Lamp
-      float roughness = 0.f; // For Metal, as in materials: 0 is rough, 1 is a mirror
+      Hologram::Material material {}; // For Lit and Alpha
+      float opacity = 0.f; // See Hologram::Lamp
+      float order = 0.f; // Of transparent parts, the highest one being drawn first
    };
 
    std::string name;
@@ -145,7 +160,7 @@ struct HologramSource
    std::vector<Part> parts;
    size_t sampleCount = 0;
    Hologram::Display display;
-   std::array<size_t, Hologram::DetailCount> maxTriangles { 240000, 60000, 14000 };
+   std::array<size_t, Hologram::DetailCount> maxTriangles { 240000, 80000, 18000 };
 };
 
 namespace HologramBuilder

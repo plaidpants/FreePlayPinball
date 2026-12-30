@@ -104,6 +104,6 @@ private:
    #if defined(ENABLE_BGFX)
    std::shared_ptr<const vector<vec4>> m_hologramLamps; // Only for holograms: drawn with their own shaders
    int m_hologramPass = 0;
-   std::shared_ptr<class Sampler> m_hologramEnvironment; // Reflected by metal parts
+   std::shared_ptr<class Sampler> m_hologramEnvironment, m_hologramRadiance; // Reflected by metal parts
    #endif
 };

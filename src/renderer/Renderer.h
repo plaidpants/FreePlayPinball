@@ -410,6 +410,12 @@ public:
    bool m_dmdUseLegacyRenderer[7];
    // The legacy DMD renderer is the only one available outside of BGFX, whatever the profile setting says
    std::shared_ptr<Sampler> GetEnvironment() const { return m_envSampler; }
+   #if defined(__ANDROID__) && defined(ENABLE_XR)
+   std::shared_ptr<Sampler> GetEnvironmentRadiance() const { return m_renderDevice->m_texMan.LoadTexture(m_envRadianceTexture.get(), false); }
+   #else
+   std::shared_ptr<Sampler> GetEnvironmentRadiance() const { return m_envSampler; } // Holograms are only for standalone headsets
+   #endif
+   float GetEnvironmentIrradiance() const { return m_envIrradiance; } // Average
    float GetEnvironmentScale() const { return m_table->m_envEmissionScale * m_sceneLighting.GetGlobalEmissionScale(); }
    vec3 GetDMDDotColor(const int profile) const { return vec3(m_dmdDotColor[profile].x, m_dmdDotColor[profile].y, m_dmdDotColor[profile].z); }
    bool IsLegacyDMDRenderer(const int profile) const

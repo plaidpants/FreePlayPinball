@@ -107,6 +107,7 @@ private:
          COLORREF color, color2;
       };
       vector<Color> colors; // Each time they change
+      vector<float> alphas; // Of primitives which are not additive
       vector<std::pair<size_t, string>> images;
    };
 
@@ -118,7 +119,13 @@ private:
    void CapturePart(RecordedPart& recorded);
    void CaptureShape(IEditable* part);
    void AddParts(HologramSource::Part&& target, const RecordedPart& recorded);
-   int m_colorChanges = 0, m_imageChanges = 0;
+   int m_colorChanges = 0, m_imageChanges = 0, m_transmitted = 0;
+   struct Cover3D
+   {
+      Vertex3Ds low, high;
+      float order, transmission;
+   };
+   vector<Cover3D> m_covers; // Transparent parts, through which lights are seen
    int GetImage(class Texture* texture);
    void Build();
    void Notify(const string& message, int lengthMs);

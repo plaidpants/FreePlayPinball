@@ -335,7 +335,7 @@ public:
 
    std::shared_ptr<const vector<vec4>> m_hologramLamps; // Set while drawing a hologram, see HologramRoom (logic thread)
    int m_hologramPass = 0;
-   std::shared_ptr<class Sampler> m_hologramEnvironment;
+   std::shared_ptr<class Sampler> m_hologramEnvironment, m_hologramRadiance;
    unsigned int m_batchedLights = 0, m_lightBatches = 0; // Lights merged in the current frame, and number of draws needed for them (render thread)
 
    std::atomic<bool> m_logPerformanceDetails = false; // Request logging batch statistics and GPU time per pass

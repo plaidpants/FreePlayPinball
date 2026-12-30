@@ -606,8 +606,9 @@ private:
    void LoadGroupedPrograms(const bgfx::EmbeddedShader* embeddedShaders);
    bgfx::ProgramHandle m_lightBatchProgram = BGFX_INVALID_HANDLE; // Draws several bulb lights at once (standalone headsets only)
    bgfx::UniformHandle m_lightBatchUniform = BGFX_INVALID_HANDLE;
-   bgfx::ProgramHandle m_hologramPrograms[5] = { BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE }; // For each pass of Hologram
+   bgfx::ProgramHandle m_hologramPrograms[6] = { BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE }; // For each pass of Hologram
    bgfx::UniformHandle m_hologramUniform = BGFX_INVALID_HANDLE;
+   bgfx::UniformHandle m_hologramMaterialUniform = BGFX_INVALID_HANDLE;
    bgfx::UniformHandle m_uniformHandles[static_cast<unsigned int>(ShaderTechnique::COUNT)];
 
    void loadProgram(const bgfx::EmbeddedShader* embeddedShaders, ShaderTechnique tech, const char* vsName, const char* fsName, const bool isClipVariant = false);
@@ -617,6 +618,8 @@ public:
    bgfx::ProgramHandle GetCore() const;
    static constexpr unsigned int MaxLightBatch = 32; // See fs_light_batch.sc
    static constexpr unsigned int HologramUniformCount = 129; // See vs_hologram.sc
+   static constexpr unsigned int HologramMaterialUniformCount = 128; // See fs_hologram.sc
+   bgfx::UniformHandle GetHologramMaterialUniform() const { return m_hologramMaterialUniform; }
    bool HasHologramPrograms() const { return std::ranges::all_of(m_hologramPrograms, [](const bgfx::ProgramHandle program) { return bgfx::isValid(program); }); }
    bgfx::UniformHandle GetCoreUniform(const ShaderUniform uniform) const { return m_uniformHandles[static_cast<unsigned int>(uniform)]; }
    bgfx::ProgramHandle GetHologramProgram(const int pass) const { return m_hologramPrograms[pass]; }
