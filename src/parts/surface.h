@@ -173,6 +173,9 @@ private:
    bool m_isWall = true;
    bool m_isDynamic = false;
    bool m_isDropped = false;
+public:
+   bool IsDropped() const { return m_isDropped; }
+private:
 
    Vertex3Ds m_boundingSphereCenter;
    //float m_boundingSphereRadius = -1.f;

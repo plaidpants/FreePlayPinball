@@ -893,18 +893,60 @@ std::shared_ptr<Hologram> HologramBuilder::Build(HologramSource& source, const s
       else
          partMaterial[mesh.part] = static_cast<float>(closest - materials.begin());
    }
+   // Transparent parts must be drawn in order when one is seen through the other. The areas they cover are the ones seen by somebody standing around
+   constexpr size_t EyeCount = 3;
+   constexpr float eyes[EyeCount][3] = { { 0.f, 1.65f, 1.1f }, { -1.f, 1.6f, 0.9f }, { 1.f, 1.6f, 0.9f } };
+   using Area = std::array<float, 4>; // Center, then half size
+   std::vector<std::array<Area, EyeCount>> areas(meshes.size());
+   for (size_t m = 0; m < meshes.size(); m++)
+   {
+      if (source.parts[meshes[m].part].pass < Hologram::Alpha)
+         continue;
+      const std::vector<float>& positions = meshes[m].positions;
+      for (size_t eye = 0; eye < EyeCount; eye++)
+      {
+         // Looking down at the middle of the machine
+         const float forward[3] = { -eyes[eye][0], 1.f - eyes[eye][1], -eyes[eye][2] };
+         const float length = std::sqrt(forward[0] * forward[0] + forward[1] * forward[1] + forward[2] * forward[2]);
+         const float f[3] = { forward[0] / length, forward[1] / length, forward[2] / length };
+         const float side = std::sqrt(f[0] * f[0] + f[2] * f[2]);
+         const float r[3] = { -f[2] / side, 0.f, f[0] / side }, u[3] = { r[1] * f[2] - r[2] * f[1], r[2] * f[0] - r[0] * f[2], r[0] * f[1] - r[1] * f[0] };
+         float low[2] = { FLT_MAX, FLT_MAX }, high[2] = { -FLT_MAX, -FLT_MAX };
+         for (size_t i = 0; i + 2 < positions.size(); i += 3)
+         {
+            const float p[3] = { positions[i] - eyes[eye][0], positions[i + 1] - eyes[eye][1], positions[i + 2] - eyes[eye][2] };
+            const float depth = std::max(p[0] * f[0] + p[1] * f[1] + p[2] * f[2], 0.1f);
+            const float xy[2] = { (p[0] * r[0] + p[1] * r[1] + p[2] * r[2]) / depth, (p[0] * u[0] + p[1] * u[1] + p[2] * u[2]) / depth };
+            for (int a = 0; a < 2; a++)
+            {
+               low[a] = std::min(low[a], xy[a]);
+               high[a] = std::max(high[a], xy[a]);
+            }
+         }
+         areas[m][eye] = { 0.5f * (low[0] + high[0]), 0.5f * (low[1] + high[1]), 0.5f * (high[0] - low[0]), 0.5f * (high[1] - low[1]) };
+      }
+   }
+   std::array<float, Hologram::DetailCount> exactness {};
    for (int detail = 0; detail < Hologram::DetailCount; detail++)
    {
-   // What is drawn together. The order of transparent parts is relaxed until there are only a few calls
+   // What is drawn together. Transparent parts which do not overlap are grouped. When there are still too many calls, overlaps are ignored, starting with the ones of the borders
    struct Group
    {
       int pass;
       std::vector<size_t> meshes;
    };
    std::vector<Group> groups;
-   constexpr size_t maxGroups[Hologram::DetailCount] = { 40, 14, 5 };
-   for (float step = 0.f;; step = step == 0.f ? 0.5f : step * 3.f)
+   constexpr size_t maxGroups[Hologram::DetailCount] = { 64, 24, 8 };
+   std::vector<std::pair<float, size_t>> sorted;
+   for (size_t m = 0; m < meshes.size(); m++)
+      if (const HologramSource::Part& part = source.parts[meshes[m].part]; part.pass >= Hologram::Alpha && !meshes[m].details[detail].empty())
+         sorted.emplace_back(std::isfinite(part.order) ? part.order : 0.f, m);
+   std::ranges::stable_sort(sorted, [](const auto& a, const auto& b) { return a.first > b.first; });
+   for (int step = 0;; step++)
    {
+      const size_t eyeCount = step == 0 ? EyeCount : 1;
+      const float scale = step <= 1 ? 1.f : step > 24 ? 0.f : std::pow(0.85f, static_cast<float>(step - 1));
+      exactness[detail] = step == 0 ? 1.f : 0.9f * scale;
       groups.clear();
       for (const int pass : { Hologram::Opaque, Hologram::Lit, Hologram::Cutout })
       {
@@ -913,23 +955,38 @@ std::shared_ptr<Hologram> HologramBuilder::Build(HologramSource& source, const s
             if (source.parts[meshes[m].part].pass == pass && !meshes[m].details[detail].empty())
                group.meshes.push_back(m);
       }
-      std::vector<std::pair<float, size_t>> sorted;
-      for (size_t m = 0; m < meshes.size(); m++)
-         if (const HologramSource::Part& part = source.parts[meshes[m].part]; part.pass >= Hologram::Alpha && !meshes[m].details[detail].empty())
-         {
-            const float order = std::isfinite(part.order) ? part.order : 0.f;
-            sorted.emplace_back(step == 0.f ? order : step > 1e7f ? 0.f : std::floor(order / step), m);
-         }
-      std::ranges::stable_sort(sorted, [&](const auto& a, const auto& b)
-         { return a.first != b.first ? a.first > b.first : step > 0.f && source.parts[meshes[a.second].part].pass < source.parts[meshes[b.second].part].pass; });
-      for (const auto& [order, m] : sorted)
+      const size_t first = groups.size();
+      std::vector<size_t> groupOf(sorted.size());
+      for (size_t i = 0; i < sorted.size(); i++)
       {
-         if (const int pass = source.parts[meshes[m].part].pass; groups.back().pass != pass)
+         const size_t m = sorted[i].second;
+         const int pass = source.parts[meshes[m].part].pass;
+         // The first group which is not before what is under this part
+         size_t group = first;
+         for (size_t j = 0; j < i; j++)
+         {
+            const size_t other = sorted[j].second;
+            const size_t needed = groupOf[j] + (source.parts[meshes[other].part].pass == pass ? 0 : 1); // The order is kept inside of a group
+            if (needed <= group)
+               continue;
+            bool overlap = false;
+            for (size_t eye = 0; eye < eyeCount && !overlap; eye++)
+            {
+               const Area &p = areas[m][eye], &q = areas[other][eye];
+               overlap = std::fabs(p[0] - q[0]) < scale * (p[2] + q[2]) && std::fabs(p[1] - q[1]) < scale * (p[3] + q[3]);
+            }
+            if (overlap)
+               group = needed;
+         }
+         while (group < groups.size() && groups[group].pass != pass)
+            group++;
+         if (group == groups.size())
             groups.emplace_back(pass);
-         groups.back().meshes.push_back(m);
+         groups[group].meshes.push_back(m);
+         groupOf[i] = group;
       }
       std::erase_if(groups, [](const Group& group) { return group.meshes.empty(); });
-      if (groups.size() <= maxGroups[detail] || step > 1e7f)
+      if (groups.size() <= maxGroups[detail] || scale <= 0.f)
          break;
    }
    for (const Group& group : groups)
@@ -1019,9 +1076,9 @@ std::shared_ptr<Hologram> HologramBuilder::Build(HologramSource& source, const s
    std::array<size_t, Hologram::PassCount> nearCount {};
    for (const Hologram::Run& run : hologram->m_runs[Hologram::Near])
       nearCount[run.pass] += run.count;
-   report = std::format("{} k triangles -> {} / {} / {} k (first: {} k solid, {} k lit, {} k cut out, {} k transparent, {} k glow, {} k light; {} / {} / {} calls, {} materials), {} k vertices, error {:.1f} / {:.1f} / {:.1f} mm, {} parts kept, {} / {} / {} dropped, {} lamps ({} replaced), {} images in {} areas at {:.0f} pixels per meter, {} not readable, {} samples",
+   report = std::format("{} k triangles -> {} / {} / {} k (first: {} k solid, {} k lit, {} k cut out, {} k transparent, {} k glow, {} k light; {} / {} / {} calls, order {:.2f} / {:.2f} / {:.2f}, {} materials), {} k vertices, error {:.1f} / {:.1f} / {:.1f} mm, {} parts kept, {} / {} / {} dropped, {} lamps ({} replaced), {} images in {} areas at {:.0f} pixels per meter, {} not readable, {} samples",
       sourceTriangles / 1000, hologram->GetTriangleCount(Hologram::Near) / 1000, hologram->GetTriangleCount(Hologram::Medium) / 1000, hologram->GetTriangleCount(Hologram::Far) / 1000, nearCount[0] / 3000, nearCount[1] / 3000, nearCount[2] / 3000,
-      nearCount[3] / 3000, nearCount[4] / 3000, nearCount[5] / 3000, hologram->m_runs[0].size(), hologram->m_runs[1].size(), hologram->m_runs[2].size(), hologram->m_materials.size(), hologram->m_vertices.size() / 1000, 1000.f * errors[0], 1000.f * errors[1], 1000.f * errors[2], meshes.size(), dropped[0], dropped[1], dropped[2], hologram->m_lamps.size() - 1, replacedLamps, source.images.size(), regions.size(), low, unreadable,
+      nearCount[3] / 3000, nearCount[4] / 3000, nearCount[5] / 3000, hologram->m_runs[0].size(), hologram->m_runs[1].size(), hologram->m_runs[2].size(), exactness[0], exactness[1], exactness[2], hologram->m_materials.size(), hologram->m_vertices.size() / 1000, 1000.f * errors[0], 1000.f * errors[1], 1000.f * errors[2], meshes.size(), dropped[0], dropped[1], dropped[2], hologram->m_lamps.size() - 1, replacedLamps, source.images.size(), regions.size(), low, unreadable,
       hologram->m_sampleCount);
    return hologram;
 }

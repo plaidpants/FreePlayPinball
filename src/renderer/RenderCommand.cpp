@@ -278,9 +278,10 @@ void RenderCommand::Execute(const int nInstances, const bool log)
             if (m_hologramLamps)
             {
                bgfx::setUniform(m_shader->GetHologramUniform(), m_hologramLamps->data(), Shader::HologramUniformCount);
+               bgfx::setUniform(m_shader->GetHologramUniform2(), m_hologramLamps->data() + Shader::HologramUniformCount, Shader::HologramUniform2Count);
                if (m_hologramEnvironment && m_hologramRadiance)
                {
-                  bgfx::setUniform(m_shader->GetHologramMaterialUniform(), m_hologramLamps->data() + Shader::HologramUniformCount, Shader::HologramMaterialUniformCount);
+                  bgfx::setUniform(m_shader->GetHologramMaterialUniform(), m_hologramLamps->data() + Shader::HologramUniformCount + Shader::HologramUniform2Count, Shader::HologramMaterialUniformCount);
                      bgfx::setTexture(1, m_shader->GetCoreUniform(ShaderUniform::tex_env), m_hologramEnvironment->GetCoreTexture(true), BGFX_SAMPLER_V_CLAMP);
                   bgfx::setTexture(2, m_shader->GetCoreUniform(ShaderUniform::tex_diffuse_env), m_hologramRadiance->GetCoreTexture(false), BGFX_SAMPLER_V_CLAMP);
                }

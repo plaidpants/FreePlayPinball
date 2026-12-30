@@ -440,14 +440,18 @@ void HologramRoom::Render(Renderer* const renderer)
       Model& model = *instance.model;
       const Hologram& hologram = *model.hologram;
       renderer->UpdateBasicShaderMatrix(GetPlacementMatrix(instance.placement));
-      auto lamps = std::make_shared<vector<vec4>>(Shader::HologramUniformCount + Shader::HologramMaterialUniformCount);
-      hologram.GetLamps(time, instance.grab.IsHolding() ? 1.7f : instance.pointed ? 1.35f : 1.f, surfaceLight, reinterpret_cast<float*>(lamps->data()));
-      (*lamps)[Hologram::MaxLamps] = vec4(hologram.m_pull[instance.detail] * instance.placement.scale / VPUToMeters, 0.f, 0.f, 0.f);
-      (*lamps)[Shader::HologramUniformCount + Hologram::MaxMaterials * 2] = vec4(0.f, otherLight, envScale, static_cast<float>(environment->GetHeight()));
-      static_assert(Hologram::MaxLamps + 1 == Shader::HologramUniformCount && Shader::HologramUniformCount <= 255 && Shader::HologramMaterialUniformCount <= 255);
+      auto lamps = std::make_shared<vector<vec4>>(Shader::HologramUniformCount + Shader::HologramUniform2Count + Shader::HologramMaterialUniformCount);
+      vector<vec4> values(Hologram::MaxLamps);
+      hologram.GetLamps(time, instance.grab.IsHolding() ? 1.7f : instance.pointed ? 1.35f : 1.f, surfaceLight, reinterpret_cast<float*>(values.data()));
+      constexpr size_t firstLamps = Shader::HologramUniformCount - 1; // Followed by what is needed to draw
+      std::copy_n(values.begin(), firstLamps, lamps->begin());
+      std::copy(values.begin() + firstLamps, values.end(), lamps->begin() + Shader::HologramUniformCount);
+      (*lamps)[firstLamps] = vec4(hologram.m_pull[instance.detail] * instance.placement.scale / VPUToMeters, 0.f, 0.f, 0.f);
+      (*lamps)[Shader::HologramUniformCount + Shader::HologramUniform2Count + Hologram::MaxMaterials * 2] = vec4(0.f, otherLight, envScale, static_cast<float>(environment->GetHeight()));
+      static_assert(Hologram::MaxLamps + 1 == Shader::HologramUniformCount + Shader::HologramUniform2Count && Shader::HologramUniformCount <= 255 && Shader::HologramUniform2Count <= 255 && Shader::HologramMaterialUniformCount <= 255);
       static_assert(Hologram::MaxMaterials * 2 + 1 == Shader::HologramMaterialUniformCount && sizeof(Hologram::Material) == 2 * sizeof(vec4));
       if (!hologram.m_materials.empty())
-         memcpy(static_cast<void*>(lamps->data() + Shader::HologramUniformCount), hologram.m_materials.data(), hologram.m_materials.size() * sizeof(Hologram::Material));
+         memcpy(static_cast<void*>(lamps->data() + Shader::HologramUniformCount + Shader::HologramUniform2Count), hologram.m_materials.data(), hologram.m_materials.size() * sizeof(Hologram::Material));
       rd->m_hologramLamps = lamps;
       shader->SetVector(ShaderUniform::staticColor_Alpha, 1.f, 1.f, 1.f, 1.f);
       shader->SetTechnique(ShaderTechnique::unshaded_with_texture);
@@ -632,8 +636,11 @@ void HologramRoom::StartRecording()
    m_captured = 0;
    m_sampleCount = 0;
    m_displayFrameId = ~0u;
-   m_displayPart = nullptr;
+   m_displayPart = m_segmentPart = nullptr;
+   m_segmentStates.clear();
+   m_segmentFrames.clear();
    m_surfaceLight = renderer->GetSurfaceLight();
+   m_environmentLight = min(m_surfaceLight, renderer->GetEnvironmentScale() * renderer->GetEnvironmentIrradiance());
    for (IEditable* const part : table->GetParts())
    {
       if (part->m_desktopBackdrop || m_player->IsVRRoomPart(part) || (part->GetPartGroup() != nullptr && (part->GetPartGroup()->GetPlayerModeVisibilityMask() & renderer->GetPlayerModeVisibilityMask()) == 0)
@@ -662,6 +669,12 @@ void HologramRoom::StartRecording()
          }
          if (flasher->m_d.m_renderMode == FlasherData::EXT_RENDER && flasher->m_d.m_renderStyle == VPXWindowId::VPXWINDOW_Backglass)
             recorded.kind = PartKind::Backglass;
+         else if (flasher->m_d.m_renderMode == FlasherData::EXT_RENDER && flasher->m_d.m_renderStyle == VPXWindowId::VPXWINDOW_ScoreView)
+         {
+            if (flasher->m_d.m_isVisible && m_segmentPart == nullptr)
+               m_segmentPart = flasher;
+            continue;
+         }
          else if (flasher->m_d.m_renderMode == FlasherData::FLASHER && name.find("shadow") == string::npos)
          {
             recorded.kind = PartKind::Flasher;
@@ -736,7 +749,7 @@ float HologramRoom::GetLevel(const RecordedPart& recorded) const
          return alpha * alpha; // The color is already multiplied by the opacity, see Primitive::Render
       }
       const float unlit = clamp(primitive->m_d.m_disableLightingTop, 0.f, 100.f); // The opacity is recorded apart
-      return 2.f * unlit + max(0.f, 1.f - unlit) * m_surfaceLight;
+      return 2.f * unlit + max(0.f, 1.f - unlit) * (m_surfaceLight - m_environmentLight) + m_environmentLight;
    }
    case PartKind::Flasher:
    {
@@ -760,13 +773,15 @@ float HologramRoom::GetLevel(const RecordedPart& recorded) const
 void HologramRoom::SampleDisplay()
 {
    Hologram::Display& display = m_source->display;
-   if (m_displayPart == nullptr)
+   if (m_displayPart == nullptr && m_segmentPart == nullptr)
       return;
    PinballPlugin::ResURIResolver::DisplayState dmd { nullptr };
-   if (!m_displayPart->m_d.m_imageSrcLink.empty())
+   if (m_displayPart != nullptr && !m_displayPart->m_d.m_imageSrcLink.empty())
       dmd = m_player->m_resURIResolver.GetDisplayState(m_displayPart->m_d.m_imageSrcLink);
    if (dmd.state.frame == nullptr)
       dmd = m_player->m_resURIResolver.GetDisplayState("ctrl://default/display?dmd_only=1"s);
+   if (dmd.state.frame == nullptr && m_segmentPart != nullptr && display.channels != 3 && (display.width == 0 || !m_segmentStates.empty()) && SampleSegments())
+      return;
    const unsigned int width = dmd.source ? dmd.source->width : 0, height = dmd.source ? dmd.source->height : 0;
    const unsigned int channels = dmd.source && dmd.source->frameFormat == CTLPI_DISPLAY_FORMAT_LUM32F ? 1 : 3;
    if (dmd.state.frame != nullptr && display.samples.empty() && width > 0 && height > 0 && width <= 1024 && height <= 512)
@@ -807,10 +822,149 @@ void HologramRoom::SampleDisplay()
    display.samples.push_back(static_cast<uint16_t>(display.frames.size() / frameSize - 1));
 }
 
+// Shapes made for the shader: 4 tiles, each channel being the distance to the border of a segment
+const vector<uint8_t>& HologramRoom::GetSegmentShapes(const int type, const int hint)
+{
+   vector<uint8_t>& shapes = m_segmentShapes[{ type, hint }];
+   if (!shapes.empty())
+      return shapes;
+   shapes.assign(16 * 96 * 128, 0);
+   const bool isGottlieb = hint == VPXSegDisplayHint::Gottlieb;
+   const char* file = "16seg.png";
+   switch (type) // Same as Renderer::SetupSegmentRenderer
+   {
+   case CTLPI_SEG_LAYOUT_7: file = isGottlieb ? "7seg-gts.png" : "7seg-williams.png"; break;
+   case CTLPI_SEG_LAYOUT_7C:
+   case CTLPI_SEG_LAYOUT_7D: file = "7seg-c-williams.png"; break;
+   case CTLPI_SEG_LAYOUT_9: file = "9seg-gts.png"; break;
+   case CTLPI_SEG_LAYOUT_9C: file = "9seg-c-gts.png"; break;
+   case CTLPI_SEG_LAYOUT_14: file = "14seg-williams.png"; break;
+   case CTLPI_SEG_LAYOUT_14D: file = "14seg-d-williams.png"; break;
+   case CTLPI_SEG_LAYOUT_14DC: file = isGottlieb ? "14seg-dc-gts.png" : "14seg-dc-williams.png"; break;
+   default: break;
+   }
+   const std::shared_ptr<const BaseTexture> bitmap = BaseTexture::CreateFromFile(g_app->m_fileLocator.GetAppPath(FileLocator::AppSubFolder::Assets, file));
+   std::vector<uint8_t> pixels;
+   unsigned int width = 0, height = 0;
+   float range = 1.f;
+   if (bitmap == nullptr || !Decode(*bitmap, pixels, width, height, range) || width != 384 || height != 128)
+   {
+      PLOGE << "Hologram: can't use the shapes of segments " << file << ' ' << width << 'x' << height;
+      return shapes;
+   }
+   for (size_t segment = 0; segment < 16; segment++)
+      for (size_t y = 0; y < 128; y++)
+         for (size_t x = 0; x < 96; x++)
+            shapes[(segment * 128 + y) * 96 + x] = pixels[(y * 384 + segment / 4 * 96 + x) * 4 + segment % 4];
+   return shapes;
+}
+
+// Machines with segment displays: draws the same layout as the standard display in a small image
+bool HologramRoom::SampleSegments()
+{
+   struct Digit
+   {
+      float x, y, w, h; // From 0 to 1, y being up
+      int type, hint, style;
+      std::array<float, 3> tint;
+      std::array<float, 16> levels;
+   };
+   vector<Digit> digits;
+   const FlasherData& data = m_segmentPart->m_d;
+   const DragPointCurve& curve = m_segmentPart->m_curve;
+   const float width = curve.GetMaxBound().x - curve.GetMinBound().x, height = curve.GetMaxBound().y - curve.GetMinBound().y;
+   if (!(width > 0.f) || !(height > 0.f) || !data.m_isVisible)
+      return false;
+   VPXRenderContext2D context { VPXWindowId::VPXWINDOW_ScoreView, width, height, 0, width, height,
+      [](VPXRenderContext2D*, VPXTexture, const float, const float, const float, const float, const float, const float, const float, const float, const float, const float, const float, const float, const float, const float,
+         const float) { },
+      [](VPXRenderContext2D*, VPXDisplayRenderStyle, VPXTexture, const float, const float, const float, const float, const float, const float, const float, const float, const float, const float, const float, VPXTexture,
+         const float, const float, const float, const float, const float, const float, const float, const float, const float, const float, const float, const float, const float) { },
+      [](VPXRenderContext2D* ctx, VPXSegDisplayRenderStyle style, VPXSegDisplayHint hint, VPXTexture, const float, const float, const float, const float, const float, const float, const float, const float, const float,
+         const float, const float, SegElementType type, const float* state, const float tintR, const float tintG, const float tintB, const float brightness, const float, const float, const float, const float, const float,
+         const float x, const float y, const float w, const float h)
+      {
+         Digit digit { x / ctx->srcWidth, y / ctx->srcHeight, w / ctx->srcWidth, h / ctx->srcHeight, static_cast<int>(type), static_cast<int>(hint), static_cast<int>(style), { tintR, tintG, tintB }, {} };
+         for (int i = 0; i < 16; i++)
+            digit.levels[i] = clamp(state[i] * brightness, 0.f, 1.f);
+         static_cast<vector<Digit>*>(ctx->rendererData)->push_back(digit);
+      },
+      &digits };
+   for (const AncillaryRendererDef& renderer : m_player->m_ancillaryWndRenderers[VPXWindowId::VPXWINDOW_ScoreView])
+      if (digits.clear(); renderer.Render(&context, renderer.context))
+         break;
+   if (digits.empty())
+      return false;
+
+   Hologram::Display& display = m_source->display;
+   constexpr unsigned int displayWidth = 512;
+   if (display.width == 0)
+   {
+      display.width = displayWidth;
+      display.height = clamp(static_cast<unsigned int>(static_cast<float>(displayWidth) * height / width + 0.5f), 16u, 256u);
+      display.channels = 1;
+      display.samples.assign(m_sampleCount, 0);
+      const vec3 color = m_player->m_renderer->GetSegmentColor(clamp(digits[0].style, 0, 7));
+      m_segmentColor = vec3(color.x * digits[0].tint[0], color.y * digits[0].tint[1], color.z * digits[0].tint[2]);
+      PLOGI << "Hologram: recording " << digits.size() << " digits";
+   }
+   // The same texts are often shown several times
+   m_segmentStates.clear();
+   uint64_t hash = 14695981039346656037ull;
+   for (const Digit& digit : digits)
+      for (const float level : digit.levels)
+      {
+         m_segmentStates.push_back(level);
+         hash = (hash ^ static_cast<uint64_t>(level * 15.f + 0.5f)) * 1099511628211ull;
+      }
+   const size_t frameSize = static_cast<size_t>(display.width) * display.height;
+   if (const auto it = m_segmentFrames.find(hash); it != m_segmentFrames.end())
+   {
+      display.samples.push_back(it->second);
+      return true;
+   }
+   constexpr size_t maxSize = 24 * 1024 * 1024;
+   if (!display.frames.empty() && display.frames.size() + frameSize > maxSize)
+   {
+      display.samples.push_back(display.samples.back());
+      return true;
+   }
+   const size_t offset = display.frames.size();
+   display.frames.resize(offset + frameSize, 0);
+   uint8_t* const to = display.frames.data() + offset;
+   const float fw = static_cast<float>(display.width), fh = static_cast<float>(display.height);
+   for (const Digit& digit : digits)
+   {
+      const vector<uint8_t>& shapes = GetSegmentShapes(digit.type, digit.hint);
+      const float left = digit.x * fw, top = (1.f - digit.y - digit.h) * fh, w = digit.w * fw, h = digit.h * fh;
+      if (!(w > 1.f) || !(h > 1.f))
+         continue;
+      const float softness = clamp(8.f * 96.f / w / 3.f, 10.f, 60.f); // Of the border, about one pixel
+      for (int y = max(0, static_cast<int>(top)); y < min(static_cast<int>(display.height), static_cast<int>(ceilf(top + h))); y++)
+         for (int x = max(0, static_cast<int>(left)); x < min(static_cast<int>(display.width), static_cast<int>(ceilf(left + w))); x++)
+         {
+            const float u = (static_cast<float>(x) + 0.5f - left) / w, v = (static_cast<float>(y) + 0.5f - top) / h;
+            if (!(u >= 0.f && u < 1.f && v >= 0.f && v < 1.f))
+               continue;
+            const size_t pixel = static_cast<size_t>(v * 128.f) * 96 + static_cast<size_t>(u * 96.f);
+            float light = 0.f;
+            for (size_t segment = 0; segment < 16; segment++)
+               if (const uint8_t shape = shapes[segment * 128 * 96 + pixel]; shape > 64)
+                  light = max(light, max(digit.levels[segment], 0.02f) * clamp((static_cast<float>(shape) - 127.5f) / softness + 0.5f, 0.f, 1.f));
+            uint8_t& target = to[static_cast<size_t>(y) * display.width + static_cast<size_t>(x)];
+            target = max(target, static_cast<uint8_t>(powf(light, 1.f / 2.2f) * 255.f + 0.5f));
+         }
+   }
+   display.samples.push_back(m_segmentFrames[hash] = static_cast<uint16_t>(offset / frameSize));
+   return true;
+}
+
 void HologramRoom::Sample()
 {
    for (RecordedPart& recorded : m_parts)
-      if (recorded.kind == PartKind::Shape && (recorded.part->GetItemType() == eItemRamp || recorded.part->GetItemType() == eItemRubber))
+      if (recorded.kind == PartKind::Shape && recorded.part->GetItemType() == eItemSurface)
+         recorded.levels.push_back(static_cast<Surface*>(recorded.part)->IsDropped() ? 0.f : 1.f); // Tables also hide walls this way
+      else if (recorded.kind == PartKind::Shape && (recorded.part->GetItemType() == eItemRamp || recorded.part->GetItemType() == eItemRubber))
       {
          // The ones which change color are often lit tubes
          const bool isRamp = recorded.part->GetItemType() == eItemRamp;
@@ -980,6 +1134,49 @@ int HologramRoom::GetImage(Texture* const texture, const ImageUse use, Texture* 
    return it->second;
 }
 
+// Flashers with 2 images, see fs_flasher
+int HologramRoom::GetImage(Texture* const imageA, Texture* const imageB, const int filter, const float amount)
+{
+   m_source->images.push_back({ [imageA, imageB, filter, amount](std::vector<uint8_t>& pixels, unsigned int& width, unsigned int& height, float& range)
+      {
+         const std::shared_ptr<const BaseTexture> a = BaseTexture::CreateFromData(imageA->GetFileRaw(), imageA->GetFileSize()), b = BaseTexture::CreateFromData(imageB->GetFileRaw(), imageB->GetFileSize());
+         std::vector<uint8_t> other;
+         unsigned int otherWidth = 0, otherHeight = 0;
+         float otherRange = 1.f;
+         if (a == nullptr || !Decode(*a, pixels, width, height, range))
+            return false;
+         if (b == nullptr || !Decode(*b, other, otherWidth, otherHeight, otherRange) || otherWidth == 0 || otherHeight == 0)
+            return true;
+         vector<float> result(pixels.size());
+         float peak = 0.05f;
+         for (size_t y = 0; y < height; y++)
+            for (size_t x = 0; x < width; x++)
+               for (size_t c = 0; c < 4; c++)
+               {
+                  const size_t i = (y * width + x) * 4 + c;
+                  const uint8_t from = other[(y * otherHeight / height * otherWidth + x * otherWidth / width) * 4 + c];
+                  const float p = c == 3 ? static_cast<float>(pixels[i]) / 255.f : FromSRGB(pixels[i]) * range, q = c == 3 ? static_cast<float>(from) / 255.f : FromSRGB(from) * otherRange;
+                  float value = p;
+                  switch (filter)
+                  {
+                  case Filter_Additive: value = p + q * amount; break;
+                  case Filter_Multiply: value = p * q * amount; break;
+                  case Filter_Overlay: value = p < 0.5f ? 2.f * p * q : max(1.f - 2.f * (1.f - p) * (1.f - q), 0.f); break;
+                  case Filter_Screen: value = max(1.f - (1.f - p) * (1.f - q), 0.f); break;
+                  default: value = 1.f; break; // The images are not used
+                  }
+                  result[i] = value;
+                  if (c < 3)
+                     peak = max(peak, value);
+               }
+         range = peak;
+         for (size_t i = 0; i < pixels.size(); i++)
+            pixels[i] = i % 4 == 3 ? static_cast<uint8_t>(min(result[i], 1.f) * 255.f + 0.5f) : ToSRGB(result[i] / range);
+         return true;
+      } });
+   return static_cast<int>(m_source->images.size()) - 1;
+}
+
 // Picture shown in the backglass, which may be made by a plugin from many images: they are kept, then put together while building
 namespace
 {
@@ -1096,12 +1293,15 @@ bool HologramRoom::Capture()
       if (usec() - start > 2000) // Do not make the headset wait
          return false;
    }
+   if (!m_segmentStates.empty())
+      m_displayPart = m_segmentPart;
    if (m_displayPart && m_source->display.width > 0)
    {
       const FlasherData& data = m_displayPart->m_d;
-      const vec3 dotColor = convertColor(data.m_color);
+      const vec3 dotColor = m_segmentStates.empty() ? vec3(convertColor(data.m_color)) : vec3(1.f, 1.f, 1.f);
       const int profile = clamp(data.m_renderStyle, 0, 6);
-      const vec3 tint = m_player->m_renderer->IsLegacyDMDRenderer(profile) ? vec3(1.f, 1.f, 1.f) : m_player->m_renderer->GetDMDDotColor(profile);
+      const vec3 dmdTint = m_player->m_renderer->IsLegacyDMDRenderer(profile) ? vec3(1.f, 1.f, 1.f) : m_player->m_renderer->GetDMDDotColor(profile);
+      const vec3 tint = m_segmentStates.empty() ? dmdTint : m_segmentColor;
       m_source->display.tint = { dotColor.x * tint.x, dotColor.y * tint.y, dotColor.z * tint.z };
       const DragPointCurve& curve = m_displayPart->m_curve;
       const Vertex2D center = curve.GetCenter();
@@ -1260,8 +1460,8 @@ void HologramRoom::CapturePart(RecordedPart& recorded)
          // Only lit by the room: keep how much it is, and not how bright the room was
          const float peak = *std::ranges::max_element(target.levels), room = max(m_surfaceLight, 0.0001f);
          // Parts which are a bit lit by themselves too, as they still have reflections and shadows. But not the ones which are used as lamps
-         const float unlit = clamp(primitive->m_d.m_disableLightingTop, 0.f, 1.f), reference = 2.f * unlit + (1.f - unlit) * room;
-         target.ambient = unlit < 0.8f && peak <= 1.4f * reference;
+         const float unlit = clamp(primitive->m_d.m_disableLightingTop, 0.f, 1.f), reference = max(2.f * unlit + (1.f - unlit) * (room - m_environmentLight) + m_environmentLight, 0.0001f);
+         target.ambient = primitive->m_d.m_disableLightingTop <= 1.f && peak <= 1.4f * reference;
          if (target.ambient)
             for (float& level : target.levels)
                level /= reference;
@@ -1369,7 +1569,8 @@ void HologramRoom::CapturePart(RecordedPart& recorded)
          target.order = data.m_depthBias - data.m_height;
          target.levels = std::move(recorded.levels);
          Texture* const imageA = table->GetImage(data.m_szImageA);
-         target.image = GetImage(imageA ? imageA : table->GetImage(data.m_szImageB));
+         Texture* const imageB = table->GetImage(data.m_szImageB);
+         target.image = imageA && imageB ? GetImage(imageA, imageB, data.m_filter, static_cast<float>(data.m_filterAmount) / 100.f) : GetImage(imageA ? imageA : imageB);
       }
       vector<unsigned int> polygon(outline.size());
       std::iota(polygon.begin(), polygon.end(), 0u);
@@ -1402,10 +1603,12 @@ void HologramRoom::CapturePart(RecordedPart& recorded)
       const LightData& data = light->m_d;
       const bool isWhite = recorded.colors.size() > 1; // The color is then given for each sample
       const vec3 inner = isWhite ? vec3(1.f, 1.f, 1.f) : convertColor(data.m_color2), outer = isWhite ? vec3(1.f, 1.f, 1.f) : convertColor(data.m_color);
+      const float height = min(fabsf(light->GetCurrentHeight() - light->m_surfaceHeight) / max(data.m_falloff, 0.1f), 1.f); // The bulb may be under or over the area it lights
       const float falloff = max(data.m_falloff, 0.1f), power = max(data.m_falloff_power, 0.01f);
       // Same as the shaders of lights: the color goes from the one of the center to the one of the border
-      const auto getColor = [inner, outer, power](const float distance)
+      const auto getColor = [inner, outer, power, height](const float flatDistance)
       {
+         const float distance = hypotf(flatDistance, height);
          const float level = powf(max(0.f, 1.f - distance), power), blend = sqrtf(min(distance, 1.f));
          return vec3((inner.x + (outer.x - inner.x) * blend) * level, (inner.y + (outer.y - inner.y) * blend) * level, (inner.z + (outer.z - inner.z) * blend) * level);
       };
@@ -1431,7 +1634,7 @@ void HologramRoom::CapturePart(RecordedPart& recorded)
             target.light = 0.3f;
          }
          // The same spot is used by all the lights of this color
-         const std::array<int, 7> key { isWhite ? 0 : static_cast<int>(data.m_color), isWhite ? 0 : static_cast<int>(data.m_color2), static_cast<int>(power * 100.f), isWhite ? 1 : 0, 0, 0, 0 };
+         const std::array<int, 7> key { isWhite ? 0 : static_cast<int>(data.m_color), isWhite ? 0 : static_cast<int>(data.m_color2), static_cast<int>(power * 100.f), isWhite ? 1 : 0, static_cast<int>(height * 50.f), 0, 0 };
          const auto it = m_spots.find(key);
          if (it != m_spots.end())
             target.image = it->second;

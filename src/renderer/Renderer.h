@@ -418,6 +418,7 @@ public:
    float GetEnvironmentIrradiance() const { return m_envIrradiance; } // Average
    float GetEnvironmentScale() const { return m_table->m_envEmissionScale * m_sceneLighting.GetGlobalEmissionScale(); }
    vec3 GetDMDDotColor(const int profile) const { return vec3(m_dmdDotColor[profile].x, m_dmdDotColor[profile].y, m_dmdDotColor[profile].z); }
+   vec3 GetSegmentColor(const int profile) const { return vec3(m_segColor[profile].x, m_segColor[profile].y, m_segColor[profile].z); }
    bool IsLegacyDMDRenderer(const int profile) const
    {
       #if defined(ENABLE_BGFX)

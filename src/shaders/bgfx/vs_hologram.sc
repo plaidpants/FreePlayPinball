@@ -15,12 +15,18 @@ $output v_texcoord0, v_color0
 uniform mat4 matWorld;
 uniform mat4 matRotViewProj[2];
 uniform vec4 cameraPosWorld[2];
+uniform vec4 hologramLamps2[255]; // The following lamps
 uniform vec4 hologramLamps[255]; // 255 is the highest size supported by shaderc. The last one holds the distance to move towards the viewer in x
 
 void main()
 {
 	gl_Layer = gl_InstanceID;
-	const vec4 lamp = hologramLamps[int(a_normal.x + 0.5)];
+	const int id = int(a_normal.x + 0.5);
+	vec4 lamp;
+	if (id < 254)
+		lamp = hologramLamps[id];
+	else
+		lamp = hologramLamps2[id - 254];
 	vec3 wpos_rel = mul(matWorld, vec4(a_position, 1.0)).xyz - cameraPosWorld[gl_InstanceID].xyz;
 	v_texcoord0 = a_texcoord0;
 #ifdef LIT

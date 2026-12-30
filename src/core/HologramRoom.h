@@ -9,6 +9,7 @@
 #include <map>
 #include <mutex>
 #include <thread>
+#include <unordered_map>
 
 class Light;
 class ObjLoader;
@@ -137,6 +138,7 @@ private:
    };
    int GetImage(class Texture* texture, ImageUse use = ImageUse::Color, class Texture* normalMap = nullptr);
    std::map<std::tuple<class Texture*, ImageUse, class Texture*>, int> m_imageIndices;
+   int GetImage(class Texture* imageA, class Texture* imageB, int filter, float amount);
    int CaptureBackglass(float width, float height, float& light); // Returns the index of the image, or -1
    void Build();
    void Notify(const string& message, int lengthMs);
@@ -160,6 +162,14 @@ private:
    } m_cover;
    unsigned int m_displayFrameId = ~0u;
    class Flasher* m_displayPart = nullptr;
+   class Flasher* m_segmentPart = nullptr; // Standard display of machines with segments, used when there is no other display
+   vec3 m_segmentColor;
+   vector<float> m_segmentStates; // Of the last frame
+   std::unordered_map<uint64_t, uint16_t> m_segmentFrames; // Hash of the states to frame
+   std::map<std::pair<int, int>, vector<uint8_t>> m_segmentShapes; // 16 shapes of 96 x 128 for each layout and style
+   const vector<uint8_t>& GetSegmentShapes(int type, int hint);
+   bool SampleSegments();
+   float m_environmentLight = 0.f; // Part of the light which comes from the environment
    unsigned int m_notification = 0;
    uint32_t m_lastStatus = 0;
 

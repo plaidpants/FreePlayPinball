@@ -3611,6 +3611,12 @@ bool Player::IsVRRoomPart(const IEditable *editable)
             m_vrRoomParts.insert(part);
             continue;
          }
+         // Hands of the clock which many tables have on a wall of their room: they are over the machine
+         if (part->GetItemType() == ItemTypeEnum::eItemPrimitive && lowerCase(static_cast<const Primitive *>(part)->m_d.m_szImage).starts_with("vr_clock"))
+         {
+            m_vrRoomParts.insert(part);
+            continue;
+         }
          bounds.clear();
          if (part->GetItemType() == ItemTypeEnum::eItemFlasher)
          {

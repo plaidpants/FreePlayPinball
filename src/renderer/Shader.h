@@ -608,6 +608,7 @@ private:
    bgfx::UniformHandle m_lightBatchUniform = BGFX_INVALID_HANDLE;
    bgfx::ProgramHandle m_hologramPrograms[6] = { BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE }; // For each pass of Hologram
    bgfx::UniformHandle m_hologramUniform = BGFX_INVALID_HANDLE;
+   bgfx::UniformHandle m_hologramUniform2 = BGFX_INVALID_HANDLE;
    bgfx::UniformHandle m_hologramMaterialUniform = BGFX_INVALID_HANDLE;
    bgfx::UniformHandle m_uniformHandles[static_cast<unsigned int>(ShaderTechnique::COUNT)];
 
@@ -618,12 +619,14 @@ public:
    bgfx::ProgramHandle GetCore() const;
    static constexpr unsigned int MaxLightBatch = 32; // See fs_light_batch.sc
    static constexpr unsigned int HologramUniformCount = 255; // See vs_hologram.sc. The size of arrays is a single byte in compiled shaders: a higher one is silently truncated
+   static constexpr unsigned int HologramUniform2Count = 255;
    static constexpr unsigned int HologramMaterialUniformCount = 129; // See fs_hologram.sc
    bgfx::UniformHandle GetHologramMaterialUniform() const { return m_hologramMaterialUniform; }
    bool HasHologramPrograms() const { return std::ranges::all_of(m_hologramPrograms, [](const bgfx::ProgramHandle program) { return bgfx::isValid(program); }); }
    bgfx::UniformHandle GetCoreUniform(const ShaderUniform uniform) const { return m_uniformHandles[static_cast<unsigned int>(uniform)]; }
    bgfx::ProgramHandle GetHologramProgram(const int pass) const { return m_hologramPrograms[pass]; }
    bgfx::UniformHandle GetHologramUniform() const { return m_hologramUniform; }
+   bgfx::UniformHandle GetHologramUniform2() const { return m_hologramUniform2; }
    bgfx::ProgramHandle GetLightBatchProgram() const { return m_lightBatchProgram; }
    bgfx::UniformHandle GetLightBatchUniform() const { return m_lightBatchUniform; }
    bgfx::UniformHandle GetUniformHandle(ShaderUniform uniformName) const {return m_uniformHandles[static_cast<unsigned int>(uniformName)]; }

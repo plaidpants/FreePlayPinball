@@ -1597,6 +1597,7 @@ void Shader::LoadGroupedPrograms(const bgfx::EmbeddedShader* embeddedShaders)
       load(4, fs_hologram_glow_st_spv, sizeof(fs_hologram_glow_st_spv));
       load(5, fs_hologram_blend_st_spv, sizeof(fs_hologram_blend_st_spv));
       m_hologramUniform = bgfx::createUniform("hologramLamps", bgfx::UniformType::Vec4, HologramUniformCount);
+      m_hologramUniform2 = bgfx::createUniform("hologramLamps2", bgfx::UniformType::Vec4, HologramUniform2Count);
       m_hologramMaterialUniform = bgfx::createUniform("hologramMaterials", bgfx::UniformType::Vec4, HologramMaterialUniformCount);
    }
    else if (m_shaderId == LIGHT_SHADER)
