@@ -444,7 +444,7 @@ void HologramRoom::Render(Renderer* const renderer)
       hologram.GetLamps(time, instance.grab.IsHolding() ? 1.7f : instance.pointed ? 1.35f : 1.f, surfaceLight, reinterpret_cast<float*>(lamps->data()));
       (*lamps)[Hologram::MaxLamps] = vec4(hologram.m_pull[instance.detail] * instance.placement.scale / VPUToMeters, 0.f, 0.f, 0.f);
       (*lamps)[Shader::HologramUniformCount + Hologram::MaxMaterials * 2] = vec4(0.f, otherLight, envScale, static_cast<float>(environment->GetHeight()));
-      static_assert(Hologram::MaxLamps + 1 == Shader::HologramUniformCount);
+      static_assert(Hologram::MaxLamps + 1 == Shader::HologramUniformCount && Shader::HologramUniformCount <= 255 && Shader::HologramMaterialUniformCount <= 255);
       static_assert(Hologram::MaxMaterials * 2 + 1 == Shader::HologramMaterialUniformCount && sizeof(Hologram::Material) == 2 * sizeof(vec4));
       if (!hologram.m_materials.empty())
          memcpy(static_cast<void*>(lamps->data() + Shader::HologramUniformCount), hologram.m_materials.data(), hologram.m_materials.size() * sizeof(Hologram::Material));
@@ -1221,7 +1221,7 @@ void HologramRoom::CapturePart(RecordedPart& recorded)
    {
       Primitive* const primitive = static_cast<Primitive*>(part);
       Mesh& mesh = primitive->m_mesh;
-      if (mesh.NumVertices() == 0 || mesh.NumIndices() == 0 || primitive->m_vrBackglassPlaceholder)
+      if (mesh.NumVertices() == 0 || mesh.NumIndices() == 0 || (primitive->m_vrBackglassPlaceholder && m_player->m_ancillarySceneContent[VPXWindowId::VPXWINDOW_Backglass])) // Shown when there is no live backglass
          return;
       const Matrix3D matrix = primitive->RecalculateMatrices();
       if (space == PartGroupData::SpaceReference::SR_PLAYFIELD)

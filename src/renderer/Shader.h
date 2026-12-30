@@ -617,7 +617,7 @@ public:
    static std::atomic<bool> m_useFastPrograms; // Live switch between the default and the fast variants (when available)
    bgfx::ProgramHandle GetCore() const;
    static constexpr unsigned int MaxLightBatch = 32; // See fs_light_batch.sc
-   static constexpr unsigned int HologramUniformCount = 257; // See vs_hologram.sc
+   static constexpr unsigned int HologramUniformCount = 255; // See vs_hologram.sc. The size of arrays is a single byte in compiled shaders: a higher one is silently truncated
    static constexpr unsigned int HologramMaterialUniformCount = 129; // See fs_hologram.sc
    bgfx::UniformHandle GetHologramMaterialUniform() const { return m_hologramMaterialUniform; }
    bool HasHologramPrograms() const { return std::ranges::all_of(m_hologramPrograms, [](const bgfx::ProgramHandle program) { return bgfx::isValid(program); }); }

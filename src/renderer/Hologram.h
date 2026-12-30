@@ -54,7 +54,7 @@ public:
       DetailCount
    };
 
-   static constexpr size_t MaxLamps = 256; // See vs_hologram.sc. The first one is always fully lit
+   static constexpr size_t MaxLamps = 254; // See vs_hologram.sc. The first one is always fully lit
    static constexpr size_t MaxMaterials = 64;
    using Material = std::array<float, 8>; // Glossy color, 0.99 * roughness (as edited) + how much it is lit by itself * 63 (integer); clearcoat color, 0.99 * edge + 1 for metal + 2 when it is not lit
    static constexpr unsigned int AtlasSize = 4096;
