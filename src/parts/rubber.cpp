@@ -1043,6 +1043,7 @@ void Rubber::ExportMesh(ObjLoader& loader)
       loader.UseTexture(m_d.m_szMaterial);
       loader.WriteFaceInfo(m_ringIndices);
       loader.UpdateFaceOffset(m_numVertices);
+      GenerateMesh(); // Vertices were moved: they would be moved again if the rubber is updated while playing
    }
 }
 

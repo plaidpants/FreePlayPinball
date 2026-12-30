@@ -685,6 +685,11 @@ Shader::~Shader()
          bgfx::destroy(m_lightBatchProgram);
       if (bgfx::isValid(m_lightBatchUniform))
          bgfx::destroy(m_lightBatchUniform);
+      for (const bgfx::ProgramHandle program : m_hologramPrograms)
+         if (bgfx::isValid(program))
+            bgfx::destroy(program);
+      if (bgfx::isValid(m_hologramUniform))
+         bgfx::destroy(m_hologramUniform);
       for (int i = 0; i < static_cast<unsigned int>(ShaderUniform::COUNT); i++)
       {
          if (bgfx::isValid(m_uniformHandles[i]))
@@ -1570,7 +1575,25 @@ void Shader::LoadGroupedPrograms(const bgfx::EmbeddedShader* embeddedShaders)
 #ifdef __ANDROID__
    if (!m_isStereo || bgfx::getRendererType() != bgfx::RendererType::Vulkan)
       return;
-   if (m_shaderId == LIGHT_SHADER)
+   if (m_shaderId == BASIC_SHADER)
+   {
+      const auto load = [this](const int pass, const uint8_t* fsData, const uint32_t fsSize)
+      {
+         const bgfx::ShaderHandle vsh = bgfx::createShader(bgfx::makeRef(vs_hologram_st_spv, sizeof(vs_hologram_st_spv)));
+         const bgfx::ShaderHandle fsh = bgfx::createShader(bgfx::makeRef(fsData, fsSize));
+         if (bgfx::isValid(vsh) && bgfx::isValid(fsh))
+            m_hologramPrograms[pass] = bgfx::createProgram(vsh, fsh, true);
+         if (!bgfx::isValid(m_hologramPrograms[pass]))
+         {
+            PLOGE << "Failed to setup the shader for holograms, pass " << pass; // Not fatal: they are not available
+         }
+      };
+      load(0, fs_hologram_opaque_st_spv, sizeof(fs_hologram_opaque_st_spv));
+      load(1, fs_hologram_cutout_st_spv, sizeof(fs_hologram_cutout_st_spv));
+      load(2, fs_hologram_blend_st_spv, sizeof(fs_hologram_blend_st_spv));
+      m_hologramUniform = bgfx::createUniform("hologramLamps", bgfx::UniformType::Vec4, HologramUniformCount);
+   }
+   else if (m_shaderId == LIGHT_SHADER)
    {
       const bgfx::ShaderHandle vsh = bgfx::createShader(bgfx::makeRef(vs_light_batch_st_spv, sizeof(vs_light_batch_st_spv)));
       const bgfx::ShaderHandle fsh = bgfx::createShader(bgfx::makeRef(fs_light_batch_st_spv, sizeof(fs_light_batch_st_spv)));
@@ -1821,6 +1844,7 @@ void Shader::Load()
       loadProgram(embeddedShaders, ShaderTechnique::unshaded_without_texture_shadow, STEREO(vs_basic_notex_clip),  STEREO(fs_unshaded_notex_ballshadow_clip), true);
       loadProgram(embeddedShaders, ShaderTechnique::unshaded_with_texture_shadow, STEREO(vs_basic_tex_clip),       STEREO(fs_unshaded_tex_ballshadow_clip), true);
       LoadFastPrograms(embeddedShaders);
+      LoadGroupedPrograms(embeddedShaders);
       // VR masking
       if (m_isStereo)
          loadProgram(embeddedShaders, ShaderTechnique::vr_mask, "vs_vr_mask", "fs_unshaded_notex_noclip");

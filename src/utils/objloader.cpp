@@ -386,6 +386,13 @@ bool ObjLoader::ExportStart(const string& filename)
 
 void ObjLoader::WriteVertexInfo(const Vertex3D_NoTex2* verts, unsigned int numVerts, const MeshUnits units)
 {
+   if (m_capture)
+   {
+      if (!m_capture->empty())
+         m_capture->back().vertices.assign(verts, verts + numVerts);
+      return;
+   }
+
    // Convert from VPX's convention (left-handed, X to the right, Y toward the player, Z up, in VP units) to the file's one
    const auto convertAxes = [units](Vertex3Ds& v)
    {
@@ -433,6 +440,12 @@ void ObjLoader::WriteVertexInfo(const Vertex3D_NoTex2* verts, unsigned int numVe
 
 void ObjLoader::WriteFaceInfo(const vector<WORD>& faces)
 {
+   if (m_capture)
+   {
+      CaptureIndices(faces.data(), faces.size());
+      return;
+   }
+
    for (size_t i = 0; i < faces.size(); i += 3)
    {
       fprintf_s(m_fHandle, "f %u/%u/%u %u/%u/%u %u/%u/%u\n", faces[i + 2] + 1 + m_faceIndexOffset, faces[i + 2] + 1 + m_faceIndexOffset, faces[i + 2] + 1 + m_faceIndexOffset
@@ -443,6 +456,12 @@ void ObjLoader::WriteFaceInfo(const vector<WORD>& faces)
 
 void ObjLoader::WriteFaceInfoLong(const vector<unsigned int>& faces)
 {
+   if (m_capture)
+   {
+      CaptureIndices(faces.data(), faces.size());
+      return;
+   }
+
    for (size_t i = 0; i < faces.size(); i += 3)
    {
       fprintf_s(m_fHandle, "f %u/%u/%u %u/%u/%u %u/%u/%u\n", faces[i + 2] + 1 + m_faceIndexOffset, faces[i + 2] + 1 + m_faceIndexOffset, faces[i + 2] + 1 + m_faceIndexOffset
@@ -453,6 +472,12 @@ void ObjLoader::WriteFaceInfoLong(const vector<unsigned int>& faces)
 
 void ObjLoader::WriteFaceInfoList(const WORD* faces, const unsigned int numIndices)
 {
+   if (m_capture)
+   {
+      CaptureIndices(faces, numIndices);
+      return;
+   }
+
    fprintf_s(m_fHandle, "s 1\n");
    for (unsigned i = 0; i < numIndices; i += 3)
    {
@@ -543,6 +568,13 @@ bool ObjLoader::LoadMaterial(const string& filename, Material* const mat)
 
 void ObjLoader::WriteMaterial(string texelName, string texelFilename, const Material* const mat)
 {
+   if (m_capture)
+   {
+      if (!m_capture->empty())
+         m_capture->back().look = mat;
+      return;
+   }
+
    std::erase(texelName, ' ');
    fprintf_s(m_matFile, "newmtl %s\n", texelName.c_str());
    fprintf_s(m_matFile, "Ns 7.843137\n");

@@ -156,7 +156,7 @@ void InputManager::StartVRTableMove()
       return;
    m_player->m_vrDevice->ToggleViewAdjustMode(VRDevice::ViewAdjustMode::PositionAngle);
    m_vrViewAdjustNotificationId = m_player->m_liveUI->PushNotification(
-      "Hold the table with a grip to move and turn it, with both to change its size too.\nIt snaps to the floor and to its real size. Open the menu to finish"s, 600000, m_vrViewAdjustNotificationId);
+      "Hold the table with a grip to move and turn it, with both to change its size too.\nIt snaps to the floor and to its real size. Point at a hologram to move it instead. Open the menu to finish"s, 600000, m_vrViewAdjustNotificationId);
 }
 #endif
 

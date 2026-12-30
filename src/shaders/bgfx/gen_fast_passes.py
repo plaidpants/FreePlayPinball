@@ -14,6 +14,10 @@ for array, source, kind, defines in (
         ('fs_pp_tonemap_neutral_fxaa_st_spv', 'fs_pp_tonemap.sc', 'fragment', ';FXAA;NEUTRAL;NOAO;FILTER;RGB'),
         ('fs_pp_tonemap_agx_fxaa_st_spv', 'fs_pp_tonemap.sc', 'fragment', ';FXAA;AGX;NOAO;FILTER;RGB'),
         ('fs_pp_tonemap_agx_punchy_fxaa_st_spv', 'fs_pp_tonemap.sc', 'fragment', ';FXAA;AGX_PUNCHY;NOAO;FILTER;RGB'),
+        ('vs_hologram_st_spv', 'vs_hologram.sc', 'vertex', ''),
+        ('fs_hologram_opaque_st_spv', 'fs_hologram.sc', 'fragment', ''),
+        ('fs_hologram_cutout_st_spv', 'fs_hologram.sc', 'fragment', ';CUTOUT'),
+        ('fs_hologram_blend_st_spv', 'fs_hologram.sc', 'fragment', ';BLEND'),
         ('fs_pp_passthrough_mr_st_spv', 'fs_pp_passthrough_mr.sc', 'fragment', ''),
         ('fs_pp_passthrough_mr_occlusion_st_spv', 'fs_pp_passthrough_mr.sc', 'fragment', ';OCCLUSION'),
         # The regular variants, with color grading in the right color space (bgfx_tonemap.h, for all backends, could not be rebuilt)

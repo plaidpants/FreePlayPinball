@@ -1894,6 +1894,20 @@ void Renderer::SetSpaceReference(PartGroupData::SpaceReference spaceReference, b
    UpdateBallShaderMatrix();
 }
 
+#if defined(ENABLE_XR)
+void Renderer::SetTrackingReference()
+{
+   g_pplayer->m_vrDevice->UpdateTrackingPosition(m_mvp);
+   UpdateBasicShaderMatrix();
+}
+#endif
+
+float Renderer::GetSurfaceLight() const
+{
+   const float tableLight = m_envIrradiance * m_table->m_envEmissionScale * m_sceneLighting.GetGlobalEmissionScale();
+   return m_isRoomLightOn ? max(tableLight, m_roomLight.m_level * m_sceneLighting.GetRoomScale()) : tableLight;
+}
+
 void Renderer::RenderItem(IEditable* const editable, bool isNoBackdrop)
 {
    if (!editable->GetIRenderable()
@@ -2201,6 +2215,10 @@ void Renderer::RenderDynamics()
          RenderItem(renderable, isNoBackdrop);
       }
       m_render_mask = mask;
+      #if defined(ENABLE_XR) && defined(ENABLE_BGFX)
+      if (m_stereo3D == STEREO_VR && g_pplayer->m_holograms)
+         g_pplayer->m_holograms->Render(this);
+      #endif
    }
    else
    {

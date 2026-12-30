@@ -24,6 +24,9 @@ void RenderCommand::Clear()
    if (GetShaderState())
       GetShaderState()->m_samplers.clear();
    m_mb = nullptr;
+   #if defined(ENABLE_BGFX)
+   m_hologramLamps = nullptr;
+   #endif
 }
 
 bool RenderCommand::IsFullClear(const bool hasDepth) const
@@ -270,7 +273,13 @@ void RenderCommand::Execute(const int nInstances, const bool log)
             case RenderDevice::POINTLIST: bgfx::setState(m_rd->m_bgfxState | BGFX_STATE_PT_POINTS); break;
             default: assert(false); break; // Unsupported primitive type
             }
-            bgfx::submit(m_rd->m_activeViewId, m_shader->GetCore());
+            if (m_hologramLamps)
+            {
+               bgfx::setUniform(m_shader->GetHologramUniform(), m_hologramLamps->data(), static_cast<uint16_t>(m_hologramLamps->size()));
+               bgfx::submit(m_rd->m_activeViewId, m_shader->GetHologramProgram(m_hologramPass));
+            }
+            else
+               bgfx::submit(m_rd->m_activeViewId, m_shader->GetCore());
 
             #elif defined(ENABLE_OPENGL)
             const int indexOffset = m_mb->m_ib->GetOffset() + m_startIndex * m_mb->m_ib->m_sizePerIndex;
@@ -495,6 +504,10 @@ void RenderCommand::SetDrawMesh(
    else
       m_shaderState = new ShaderState(m_shader, m_rd->UseLowPrecision());
    m_shader->m_state->CopyTo(true, m_shaderState);
+   #if defined(ENABLE_BGFX)
+   m_hologramLamps = m_rd->m_hologramLamps;
+   m_hologramPass = m_rd->m_hologramPass;
+   #endif
 }
 
 void RenderCommand::SetDrawTexturedQuad(Shader* shader, const Vertex3D_TexelOnly* vertices, const bool isTransparent, const float depth)

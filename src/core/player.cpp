@@ -1442,6 +1442,10 @@ Player::Player(PinTable *const table, const PlayMode playMode)
 
    if (g_isMobile)
       PLOGI << ProcessMemory::Describe();
+   #if defined(ENABLE_XR) && defined(ENABLE_BGFX)
+   if (IsVR() && g_isMobile)
+      m_holograms = std::make_unique<HologramRoom>(this);
+   #endif
    PLOGI << "Startup done" << PageTables(); // For profiling
 
 #ifdef __LIBVPINBALL__
@@ -1490,6 +1494,10 @@ Player::~Player()
 
    delete m_liveUI;
    m_liveUI = nullptr;
+
+   #if defined(ENABLE_XR) && defined(ENABLE_BGFX)
+   m_holograms = nullptr; // Waits for the one being made
+   #endif
 
    if (m_scriptInterpreter)
    {
@@ -2817,6 +2825,10 @@ void Player::PrepareFrame()
 
    #if defined(ENABLE_XR) && defined(__ANDROID__)
    UpdateDisplayTest();
+   #endif
+   #if defined(ENABLE_XR) && defined(ENABLE_BGFX)
+   if (m_holograms)
+      m_holograms->Update();
    #endif
 
    // The legacy DMD renderer does not apply the profile dot tint but the flasher color (defined by the table author for its own DMDs),

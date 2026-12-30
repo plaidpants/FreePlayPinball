@@ -8,6 +8,7 @@
 
 #include "audio/AudioPlayer.h"
 #include "core/BackdropComposer.h"
+#include "core/HologramRoom.h"
 #include "core/ScriptInterpreter.h"
 #include "input/InputManager.h"
 #include "physics/PhysicsEngine.h"
@@ -200,6 +201,10 @@ public:
    VPX::RenderOutput m_scoreViewOutput;
    VPX::RenderOutput m_topperOutput;
    std::unique_ptr<Renderer> m_renderer;
+   #if defined(ENABLE_XR) && defined(ENABLE_BGFX)
+   std::unique_ptr<HologramRoom> m_holograms; // Light copies of tables around this one
+   #endif
+   std::shared_ptr<const BaseTexture> GetVRBackglassPicture() const { return m_vrUserBackglass ? m_vrUserBackglass : m_vrBackdropPicture; }
    VRDevice *m_vrDevice = nullptr;
    vector<AncillaryRendererDef> m_ancillaryWndRenderers[VPXWindowId::VPXWINDOW_Topper + 1];
    // Whether a renderer claimed the window when rendered in the scene (EXT_RENDER flasher). Used to skip the opaque panel of empty displays,

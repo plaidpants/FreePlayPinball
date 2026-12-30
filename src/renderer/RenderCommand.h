@@ -101,4 +101,8 @@ private:
    unsigned int m_indicesCount = 0;
    unsigned int m_startIndex = 0;
    float m_depth = 0.f;
+   #if defined(ENABLE_BGFX)
+   std::shared_ptr<const vector<vec4>> m_hologramLamps; // Only for holograms: drawn with their own shaders
+   int m_hologramPass = 0;
+   #endif
 };

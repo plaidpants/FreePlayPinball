@@ -233,8 +233,14 @@ public:
    VPXRenderContext2D& GetAncillaryRenderContext(
       VPXWindowId window, float width, float height, bool is2D, bool isOutputLinear, float depthbias, const Matrix3D& displayTransform = Matrix3D::MatrixIdentity());
 
-private:
+public:
    void SetSpaceReference(PartGroupData::SpaceReference spaceReference, bool force);
+   #if defined(ENABLE_XR)
+   void SetTrackingReference(); // Space of the headset in VP units (y up), whatever the position of the table. SetSpaceReference must be called with force afterwards
+   #endif
+   float GetSurfaceLight() const; // Brightness of a white surface facing up which is only lit by the environment
+
+private:
    void RenderItem(IEditable* const renderable, bool isNoBackdrop);
    void RenderStaticPrepass();
    void RenderDynamics();

@@ -1,0 +1,132 @@
+// license:GPLv3+
+
+#pragma once
+
+#include "math/matrix.h"
+#include "renderer/Hologram.h"
+#include "renderer/VRTableGrab.h"
+
+#include <mutex>
+#include <thread>
+
+class Light;
+class ObjLoader;
+class Renderer;
+
+// Light copies (holograms) of tables standing in the room, next to the table which is played (standalone headsets only).
+//
+// A table is recorded while it runs, by keeping the level of its lamps and its score display. Its shapes and images are then reduced in the background,
+// and saved. The copies stay in the room when another table is started.
+class HologramRoom final
+{
+public:
+   explicit HologramRoom(class Player* player);
+   ~HologramRoom();
+
+   static bool IsSupported();
+
+   static constexpr float RecordingLength = 30.f; // Seconds
+   void Record(); // The table which is played
+   bool IsBusy() const { return m_state != State::Idle; }
+
+   struct Recording
+   {
+      std::filesystem::path path;
+      string name;
+   };
+   static vector<Recording> GetRecordings();
+   bool Add(const std::filesystem::path& path); // Next to the table
+   void RemoveLast();
+   void RemoveAll();
+   static size_t GetCount();
+   static size_t GetTriangleCount(); // Of all the copies
+
+   void Update(); // Called for each frame by the logic thread
+   void Render(Renderer* renderer); // Called while the scene is prepared
+
+   // Called by the render thread when moving things by hand. Takes the hands which point at a hologram (they are then released for the table)
+   static void UpdateGrab(bool enabled, VRTableGrab::Hand hands[2], const Matrix3D& playfieldToTracking, float tableWidth, float tableTop, float tableBottom, bool hasFloor, float floor);
+
+private:
+   struct Model // Shared by the copies of the same table
+   {
+      std::shared_ptr<Hologram> hologram;
+      std::filesystem::path path;
+      // For the current renderer
+      std::shared_ptr<class MeshBuffer> mesh;
+      std::shared_ptr<class MeshBuffer> displayMesh;
+      std::shared_ptr<class BaseTexture> atlas;
+      std::shared_ptr<class BaseTexture> display;
+      int displayFrame = -1;
+      void Release();
+      bool Setup(Renderer* renderer);
+      void UpdateDisplay(size_t sample);
+   };
+   struct Instance
+   {
+      std::shared_ptr<Model> model;
+      VRTableGrab::Placement placement; // The offset is the opposite of the horizontal position, see VRTableGrab
+      VRTableGrab grab;
+      bool pointed = false;
+   };
+   static vector<Instance> s_instances;
+   static std::mutex s_mutex; // Of the list and of the placements
+
+   enum class State
+   {
+      Idle,
+      Waiting, // For the menu to be closed
+      Recording,
+      Capturing, // Shapes, a few at each frame
+      Building // In the background
+   };
+   enum class PartKind
+   {
+      Shape, // Any part, with a constant level
+      Primitive,
+      Flasher,
+      Light,
+      Backglass
+   };
+   struct RecordedPart
+   {
+      class IEditable* part;
+      PartKind kind;
+      Light* lightmap = nullptr;
+      bool additive = false;
+      vector<float> levels;
+   };
+
+   void StartRecording();
+   void Sample();
+   void SampleDisplay();
+   float GetLevel(const RecordedPart& recorded) const;
+   bool Capture(); // Returns true when everything was captured
+   void CapturePart(RecordedPart& recorded);
+   void CaptureShape(IEditable* part);
+   int GetImage(class Texture* texture);
+   void Build();
+   void Notify(const string& message, int lengthMs);
+
+   Player* const m_player;
+   State m_state = State::Idle;
+   uint64_t m_start = 0; // us
+   size_t m_sampleCount = 0;
+   vector<RecordedPart> m_parts;
+   size_t m_captured = 0;
+   float m_surfaceLight = 1.f;
+   Matrix3D m_toHologram; // From the tracking space of the headset, in VP units
+   std::unique_ptr<HologramSource> m_source;
+   vector<Texture*> m_images;
+   unsigned int m_displayFrameId = ~0u;
+   class Flasher* m_displayPart = nullptr;
+   unsigned int m_notification = 0;
+   uint32_t m_lastStatus = 0;
+
+   std::thread m_builder;
+   std::atomic<bool> m_cancel = false;
+   std::atomic<bool> m_built = false;
+   std::atomic<float> m_progress = 0.f;
+   bool m_success = false; // Written by the builder before m_built
+   std::filesystem::path m_builtPath;
+};

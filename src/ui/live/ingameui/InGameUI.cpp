@@ -6,6 +6,7 @@
 #include "ui/live/LiveUI.h"
 
 #include "ArcadeControllerPage.h"
+#include "HologramPage.h"
 #include "AudioSettingsPage.h"
 #include "CabinetSettingsPage.h"
 #include "DisplayProfileSettingsPage.h"
@@ -59,6 +60,7 @@ InGameUI::InGameUI(LiveUI &liveUI)
    AddPage("arcade/detected"s, []() { return std::make_unique<ArcadeControllerPage>(ArcadeControllerPage::Step::Detected); });
    AddPage("arcade/connect"s, []() { return std::make_unique<ArcadeControllerPage>(ArcadeControllerPage::Step::Connect); });
    AddPage("arcade/align"s, []() { return std::make_unique<ArcadeControllerPage>(ArcadeControllerPage::Step::Dock); });
+   AddPage("vr/holograms"s, []() { return std::make_unique<HologramPage>(); });
    AddPage("arcade/inputs"s, []() { return std::make_unique<ArcadeControllerPage>(ArcadeControllerPage::Step::Inputs); });
 #endif
    AddPage("misc/systeminfo"s, []() { return std::make_unique<SystemInfoPage>(); });

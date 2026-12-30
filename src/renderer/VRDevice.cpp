@@ -1387,7 +1387,7 @@ void VRDevice::RenderFrame(RenderDevice* rd, const std::function<void(RenderTarg
          // TODO Note that this is not the way it should be done: shading should use each eye view matrix, leading to slightly different shading per eye
          constexpr float vpuToWorldScale = static_cast<float>(0.0254 * 1.0625 / 50.); // VPU to meters
          constexpr float zNear = 0.1f; // 10cm in front of player
-         const float zFar = max(5.f, m_sceneSize * vpuToWorldScale); // This could be fairly optimized for better accuracy (as well as use an optimized depth buffer for rendering)
+         const float zFar = max(max(5.f, m_sceneRange.load()), m_sceneSize * vpuToWorldScale); // This could be fairly optimized for better accuracy (as well as use an optimized depth buffer for rendering)
 
          // Fixed value of 5 cm between playfield bottom and lockbar border
          // We could (should ?) make this a table data but this does not vary that much so this seems fine for the time being
@@ -1605,6 +1605,7 @@ void VRDevice::RenderFrame(RenderDevice* rd, const std::function<void(RenderTarg
             XrPosef_ToMatrix3D(&view, &views[eye].pose);
             m_uiHead.m_view[eye] = view;
             view = vpuScale * view * invVpuScale;
+            m_trackingView[eye] = view;
             m_visibilityMaskProj[eye].SetPerspectiveFovRH(headsetFov[eye].angleLeft, headsetFov[eye].angleRight, headsetFov[eye].angleDown, headsetFov[eye].angleUp, zNear, zFar);
             m_nextProj[eye].SetPerspectiveFovRH(views[eye].fov.angleLeft, views[eye].fov.angleRight, views[eye].fov.angleDown, views[eye].fov.angleUp, zNear, zFar);
 
@@ -1762,6 +1763,26 @@ void VRDevice::OffsetTable(float dx, float dy, float dz)
    m_tablePos.y = clamp(m_tablePos.y + dy, -500.0f, 500.0f);
    m_tablePos.z = clamp(m_tablePos.z + dz, -100.0f, 100.0f);
    m_worldDirty = true;
+}
+
+void VRDevice::UpdateTrackingPosition(ModelViewProj& mvp) const
+{
+   for (unsigned int eye = 0; eye < 2; eye++)
+   {
+      mvp.SetView(eye, m_trackingView[eye]);
+      mvp.SetProj(eye, m_roomProj[eye]);
+   }
+}
+
+Matrix3D VRDevice::GetSpaceToTracking(const PartGroupData::SpaceReference spaceRef) const
+{
+   switch (spaceRef)
+   {
+   case PartGroupData::SpaceReference::SR_CABINET: return m_cabWorld.m_toWorld;
+   case PartGroupData::SpaceReference::SR_CABINET_FEET: return m_feetWorld.m_toWorld;
+   case PartGroupData::SpaceReference::SR_ROOM: return m_roomWorld.m_toWorld;
+   default: return m_pfWorld.m_toWorld;
+   }
 }
 
 void VRDevice::UpdateVRPosition(PartGroupData::SpaceReference spaceRef, ModelViewProj& mvp)
@@ -1942,8 +1963,13 @@ void VRDevice::UpdateAutoResolution(const XrFrameState& frameState, const bool i
    if (m_autoResolutionLogTime >= logPeriod)
    {
       m_autoResolutionLogTime = 0.f;
-      PLOGI << std::format("Performance: {:.1f} ms per frame, scale {:.1f}, late frames: {:.1f}%, GPU: {:.1f} ms, CPU: {:.1f} ms, fast shading: {}, half reflections: {}, simplified parts: {}, refractions: {}", static_cast<double>(frameState.predictedDisplayPeriod) * 1e-6,
-         m_autoResolution.GetScale(), 100.f * m_autoResolution.GetLate(), gpuMs, QueryPerformanceMetric(m_cpuTimePath), Shader::m_useFastPrograms ? "on" : "off", RenderProbe::m_halfResolutionReflections ? "on" : "off", Primitive::m_useSimplifiedMeshes ? "on" : "off", RenderProbe::m_useRefractions ? "on" : "off");
+      PLOGI << std::format("Performance: {:.1f} ms per frame, scale {:.1f}, late frames: {:.1f}%, GPU: {:.1f} ms, CPU: {:.1f} ms, fast shading: {}, half reflections: {}, simplified parts: {}, refractions: {}, holograms: {} ({}k triangles)", static_cast<double>(frameState.predictedDisplayPeriod) * 1e-6,
+         m_autoResolution.GetScale(), 100.f * m_autoResolution.GetLate(), gpuMs, QueryPerformanceMetric(m_cpuTimePath), Shader::m_useFastPrograms ? "on" : "off", RenderProbe::m_halfResolutionReflections ? "on" : "off", Primitive::m_useSimplifiedMeshes ? "on" : "off", RenderProbe::m_useRefractions ? "on" : "off",
+         #if defined(ENABLE_BGFX)
+         HologramRoom::GetCount(), HologramRoom::GetTriangleCount() / 1000);
+         #else
+         0, 0);
+         #endif
       const VRViewMargin::Stats border = m_viewMargin.PopStats();
       #ifdef QUEST_RELEASE
       (void)border;
@@ -2044,6 +2070,12 @@ void VRDevice::UpdateTableGrab()
          hands[hand].orientation[2] = pose.orientation.z;
          hands[hand].orientation[3] = pose.orientation.w;
       }
+   #if defined(ENABLE_BGFX)
+   {
+      const PinTable* const table = g_pplayer->m_ptable;
+      HologramRoom::UpdateGrab(m_grabEnabled, hands, m_pfWorld.m_toWorld, table->m_right - table->m_left, table->m_top, table->m_bottom, true, GetFloorHeight());
+   }
+   #endif
    // Changing the size means that the table does not have to fit a real lockbar anymore
    if (hands[0].holding && hands[1].holding && m_fitLockbar)
       SetTableScale(m_scale);

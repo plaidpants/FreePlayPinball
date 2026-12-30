@@ -175,6 +175,9 @@ public:
    void SaveVRSettings(Settings& settings) const;
 
    void UpdateVRPosition(PartGroupData::SpaceReference spaceRef, ModelViewProj& mvp);
+   void UpdateTrackingPosition(ModelViewProj& mvp) const; // Space of the headset, in VP units
+   Matrix3D GetSpaceToTracking(PartGroupData::SpaceReference spaceRef) const;
+   void SetSceneRange(float meters) { m_sceneRange = meters; } // Distance up to which something is drawn, besides the table and its room
 
    float GetPredictedDisplayTimestamp() const { return m_predictedDisplayTimestamp; }
 
@@ -211,6 +214,8 @@ private:
    Viewpoint m_feetWorld;
    Viewpoint m_roomWorld;
    Matrix3D m_roomProj[2];
+   Matrix3D m_trackingView[2];
+   std::atomic<float> m_sceneRange = 0.f;
    Matrix3D m_sceneProj[2];
 
 #ifdef ENABLE_XR
@@ -227,6 +232,7 @@ public:
    // Setup the shader which shows the real room behind the table. Returns false if only color keying is available
    bool SetupPassthroughShader(class Shader* shader) const;
    bool IsFloorKnown() const { return m_floorKnown; }
+   float GetRoomFloorHeight() const { return GetFloorHeight(); } // cm
    bool IsPassthroughEnabled() const { return m_passthroughEnabled; }
    bool SetPassthroughEnabled(bool enable); // Returns false if passthrough is not available. Applied by the render thread
    bool IsOpenXRReady() const { return m_xrInstance != XR_NULL_HANDLE; }
