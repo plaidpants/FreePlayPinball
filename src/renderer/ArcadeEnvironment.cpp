@@ -293,25 +293,11 @@ void ArcadeEnvironment::BuildTextures()
          m_carpetTex->SetIsOpaque(true);
    }
 
-   // 2. Dark arcade walls & ceiling (256x256 seamless)
+   // 2. Solid matte black arcade walls & ceiling (no stripes)
    if (!m_wallTex)
    {
-      constexpr int W = 256, H = 256;
-      vector<uint32_t> px(static_cast<size_t>(W) * H);
-      for (int y = 0; y < H; y++)
-      {
-         const float v = static_cast<float>(y) / static_cast<float>(H);
-         // Subtle vertical gradient (slightly warmer/richer near baseboard, dark near ceiling)
-         const float grad = 1.f - 0.35f * v;
-         for (int x = 0; x < W; x++)
-         {
-            const bool rib = (x % 32) < 3;
-            const int baseR = static_cast<int>((rib ? 18 : 13) * grad);
-            const int baseG = static_cast<int>((rib ? 15 : 11) * grad);
-            const int baseB = static_cast<int>((rib ? 30 : 22) * grad);
-            px[static_cast<size_t>(y) * W + x] = PackRGBA(baseR, baseG, baseB);
-         }
-      }
+      constexpr int W = 16, H = 16;
+      vector<uint32_t> px(static_cast<size_t>(W) * H, PackRGBA(6, 6, 8));
       BaseTexture::Update(m_wallTex, W, H, BaseTexture::SRGBA, px.data());
       if (m_wallTex)
          m_wallTex->SetIsOpaque(true);

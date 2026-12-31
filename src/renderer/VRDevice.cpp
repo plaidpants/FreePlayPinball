@@ -998,6 +998,7 @@ void VRDevice::CreateSession()
       OPENXR_CHECK(xrCreateActionSpace(m_session, &actionSpaceInfo, &m_rightAimSpace), "Failed to create Right Aim Action Space.");
    }
    m_xrInputHandler = inputHandler.get();
+   m_xrInputHandler->SetSessionActive(m_sessionRunning && m_sessionState == XR_SESSION_STATE_FOCUSED);
    g_pplayer->m_pininput.AddInputHandler(std::move(inputHandler));
 }
 
@@ -1205,18 +1206,25 @@ void VRDevice::PollEvents()
          }
          if (sessionStateChanged->state == XR_SESSION_STATE_STOPPING)
          {
+            // Stop XRInputHandler from calling xrSyncActions/haptics concurrently with xrEndSession
+            if (m_xrInputHandler)
+               m_xrInputHandler->SetSessionActive(false);
             // SessionState is stopping. End the XrSession.
             OPENXR_CHECK(xrEndSession(m_session), "Failed to end Session.");
             m_sessionRunning = false;
          }
          if (sessionStateChanged->state == XR_SESSION_STATE_EXITING)
          {
+            if (m_xrInputHandler)
+               m_xrInputHandler->SetSessionActive(false);
             // SessionState is exiting. Exit the application.
             m_sessionRunning = false;
             m_applicationRunning = false;
          }
          if (sessionStateChanged->state == XR_SESSION_STATE_LOSS_PENDING)
          {
+            if (m_xrInputHandler)
+               m_xrInputHandler->SetSessionActive(false);
             // SessionState is loss pending. Exit the application.
             // It's possible to try a reestablish an XrInstance and XrSession, but we will simply exit here.
             m_sessionRunning = false;
@@ -1224,6 +1232,8 @@ void VRDevice::PollEvents()
          }
          // Store state for reference across the application.
          m_sessionState = sessionStateChanged->state;
+         if (m_xrInputHandler)
+            m_xrInputHandler->SetSessionActive(m_sessionRunning && m_sessionState == XR_SESSION_STATE_FOCUSED);
          break;
       }
       // Visibility mask changed
@@ -1718,7 +1728,7 @@ void VRDevice::RenderFrame(RenderDevice* rd, const std::function<void(RenderTarg
             const bool isArcadeHolodeck = activeRoom.has_value() && activeRoom->IsVirtualArcade();
             const bool liveUIOpen = g_pplayer && g_pplayer->m_liveUI && g_pplayer->m_liveUI->IsOpened();
             const bool isRoomMode = g_pplayer && g_pplayer->IsRoomMode();
-            const bool locomotionAllowed = isArcadeHolodeck && !liveUIOpen && !m_grabEnabled && (isRoomMode || !m_inPlayZone);
+            const bool locomotionAllowed = isArcadeHolodeck && !liveUIOpen && (m_grabEnabled || isRoomMode || !m_inPlayZone);
             UpdateArcadeLocomotion(locomotionAllowed, views[0].pose);
          }
 
@@ -2349,15 +2359,25 @@ void VRDevice::UpdateTableGrab()
          triggerHeld[hand] = pose.tracked && m_xrInputHandler->IsTriggerHeld(hand);
       }
    }
+   bool pointingAtActiveTable = false;
    #if defined(ENABLE_BGFX)
    if (table)
    {
       HologramRoom::UpdateGrab(hologramGrabEnabled, allowPointActivate, !isRoomMode, hands, aimHands, triggerHeld,
-         m_pfWorld.m_toWorld, table->m_right - table->m_left, table->m_top, table->m_bottom, true, GetFloorHeight());
+         m_pfWorld.m_toWorld, table->m_right - table->m_left, table->m_top, table->m_bottom, true, GetFloorHeight(), pointingAtActiveTable);
    }
    #endif
    if (isRoomMode || !m_grabEnabled || !table)
       return;
+   // Right controller initiates single-hand move; left controller only joins for two-hand scaling
+   if (m_controllerPoses[1].tracked && !hands[1].holding)
+      hands[0].holding = false;
+   // Only initiate grabbing the active table if actually pointing at it (not while pointing at empty space or another machine)
+   if (!m_tableGrab.IsHolding() && !pointingAtActiveTable)
+   {
+      hands[0].holding = false;
+      hands[1].holding = false;
+   }
    // Changing the size means that the table does not have to fit a real lockbar anymore
    if (hands[0].holding && hands[1].holding && m_fitLockbar)
       SetTableScale(m_scale);
@@ -2472,7 +2492,11 @@ void VRDevice::UpdateArcadeLocomotion(const bool allowed, const XrPosef& rawHead
       m_locomotionZ = hz - rz;
    };
 
-   // 1. Left Stick = Smooth Walk / Strafe (always available simultaneously with Right Stick Teleport!)
+   const bool holdingActiveTable = m_grabEnabled && m_tableGrab.IsHolding();
+   const bool holdingHologram = m_grabEnabled && HologramRoom::IsHoldingAny();
+   const bool carryingMachine = holdingActiveTable || holdingHologram;
+
+   // 1. Left Stick = Smooth Walk / Strafe (also lets you carry a grabbed machine across rooms!)
    if (fabsf(leftX) > 0.18f || fabsf(leftY) > 0.18f)
    {
       const XrPosef worldHead = ApplyLocomotion(rawHeadPose);
@@ -2494,11 +2518,41 @@ void VRDevice::UpdateArcadeLocomotion(const bool allowed, const XrPosef& rawHead
          float nextX = curX + mx;
          float nextZ = curZ + mz;
          ArcadeEnvironment::ClampWalkable(curX, curZ, nextX, nextZ);
-         HologramRoom::ResolveMachineCollision(curX, curZ, nextX, nextZ, 0.30f);
-         ArcadeEnvironment::ClampWalkable(curX, curZ, nextX, nextZ);
+         if (!carryingMachine)
+         {
+            HologramRoom::ResolveMachineCollision(curX, curZ, nextX, nextZ, 0.30f);
+            ArcadeEnvironment::ClampWalkable(curX, curZ, nextX, nextZ);
+         }
          m_locomotionX += (nextX - curX);
          m_locomotionZ += (nextZ - curZ);
       }
+   }
+
+   // While carrying a machine with Right Grip, Right Stick X rotates the held machine smoothly (no accidental teleport/turn)
+   if (carryingMachine)
+   {
+      m_teleportAiming = false;
+      m_snapTurnLatch = false;
+      {
+         const std::lock_guard lock(m_teleportMutex);
+         m_teleportArcActive = false;
+      }
+      if (fabsf(rightX) > 0.20f)
+      {
+         const float deltaDeg = -rightX * 90.f * dt;
+         if (holdingHologram)
+            HologramRoom::AddHeldYawOffset(deltaDeg);
+         else if (holdingActiveTable)
+         {
+            m_tableYaw += deltaDeg;
+            if (m_tableYaw > 180.f)
+               m_tableYaw -= 360.f;
+            else if (m_tableYaw < -180.f)
+               m_tableYaw += 360.f;
+            m_worldDirty = true;
+         }
+      }
+      return;
    }
 
    // 2. Right Stick = Push Forward to Aim Teleport Arc + Rotate Stick for Landing Facing Arrow;

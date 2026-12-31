@@ -2232,6 +2232,10 @@ void Player::ProcessOSMessages(const bool isInitialized)
          SetCloseState(Player::CloseState::CS_STOP_PLAY);
          break;
 
+      case SDL_EVENT_DID_ENTER_FOREGROUND:
+         m_noTimeCorrect = true;
+         break;
+
       case SDL_EVENT_WINDOW_FOCUS_GAINED:
       case SDL_EVENT_WINDOW_FOCUS_LOST:
          isPFWnd = (SDL_GetWindowFromID(e.window.windowID) == m_playfieldWnd->GetCore()) || IsVR();

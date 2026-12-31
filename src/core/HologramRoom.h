@@ -88,6 +88,8 @@ public:
    static bool ConsumePendingTablePlacement(VRTableGrab::Placement& placement);
    static bool IsInsideAnyMachine(float x, float z, float margin = 0.30f);
    static void ResolveMachineCollision(float fromX, float fromZ, float& toX, float& toZ, float margin = 0.30f);
+   static bool IsHoldingAny() { return s_holdingAny.load(); }
+   static void AddHeldYawOffset(float deltaYawDeg);
 
    void Update(); // Called for each frame by the logic thread
    void Render(Renderer* renderer); // Called while the scene is prepared
@@ -95,7 +97,7 @@ public:
    // Called by the render thread when moving things by hand or pointing to activate.
    // Takes the hands which point at a hologram (they are then released for the table).
    static void UpdateGrab(bool grabEnabled, bool allowPointActivate, bool hasActiveTable, VRTableGrab::Hand hands[2], const VRTableGrab::Hand aimHands[2], const bool triggerHeld[2],
-      const Matrix3D& playfieldToTracking, float tableWidth, float tableTop, float tableBottom, bool hasFloor, float floor);
+      const Matrix3D& playfieldToTracking, float tableWidth, float tableTop, float tableBottom, bool hasFloor, float floor, bool& pointingAtActiveTable);
 
 private:
    struct Model // Shared by the copies of the same table
@@ -139,6 +141,8 @@ private:
    static std::atomic<bool> s_roomDirty;
    static std::atomic<bool> s_skipSaveOnShutdown;
    static std::atomic<int> s_pendingActivateIndex;
+   static std::atomic<bool> s_holdingAny;
+   static std::atomic<float> s_pendingHeldYawDeg;
    static int s_selectedIndex;
    static string s_pointedName;
    static bool s_pointerActive;

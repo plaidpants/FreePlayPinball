@@ -50,6 +50,8 @@ string HologramRoom::s_pendingRoomLoadId;
 std::atomic<bool> HologramRoom::s_roomDirty = false;
 std::atomic<bool> HologramRoom::s_skipSaveOnShutdown = false;
 std::atomic<int> HologramRoom::s_pendingActivateIndex = -1;
+std::atomic<bool> HologramRoom::s_holdingAny = false;
+std::atomic<float> HologramRoom::s_pendingHeldYawDeg = 0.f;
 int HologramRoom::s_selectedIndex = -1;
 string HologramRoom::s_pointedName;
 bool HologramRoom::s_pointerActive = false;
@@ -646,13 +648,10 @@ bool HologramRoom::SaveActiveRoom()
       }
       manifest = *s_activeRoom;
       manifest.machines.clear();
-      const bool inRoomMode = !m_player || m_player->IsRoomMode();
       std::unordered_set<string> savedFiles;
       for (const Instance& instance : s_instances)
       {
          if (!instance.model || instance.model->path.empty())
-            continue;
-         if (instance.switchingOut && !inRoomMode)
             continue;
          const string holoFile = instance.model->path.filename().string();
          if (!savedFiles.insert(lowerCase(holoFile)).second)
@@ -1478,14 +1477,21 @@ void HologramRoom::ResolveMachineCollision(const float fromX, const float fromZ,
    }
 }
 
+void HologramRoom::AddHeldYawOffset(const float deltaYawDeg)
+{
+   float cur = s_pendingHeldYawDeg.load(std::memory_order_relaxed);
+   while (!s_pendingHeldYawDeg.compare_exchange_weak(cur, cur + deltaYawDeg, std::memory_order_relaxed)) {}
+}
+
 void HologramRoom::UpdateGrab(const bool grabEnabled, const bool allowPointActivate, const bool hasActiveTable, VRTableGrab::Hand hands[2], const VRTableGrab::Hand aimHands[2], const bool triggerHeld[2],
-   const Matrix3D& playfieldToTracking, const float tableWidth, const float tableTop, const float tableBottom, const bool hasFloor, const float floor)
+   const Matrix3D& playfieldToTracking, const float tableWidth, const float tableTop, const float tableBottom, const bool hasFloor, const float floor, bool& pointingAtActiveTable)
 {
    static Instance* held[2] = {}; // For each hand. Only compared, as the list may change
    static bool wasHolding[2] = {};
    static bool wasTriggerHeld[2] = {};
    static bool anyMovedDuringGrab = false;
 
+   pointingAtActiveTable = false;
    const std::unique_lock lock(s_mutex);
    for (Instance& instance : s_instances)
       instance.pointed = false;
@@ -1493,8 +1499,14 @@ void HologramRoom::UpdateGrab(const bool grabEnabled, const bool allowPointActiv
    s_pointerActive = false;
    s_pointerHit = false;
 
-   if (s_instances.empty() || (!grabEnabled && !allowPointActivate))
+   if (s_instances.empty() && !hasActiveTable)
    {
+      s_holdingAny = false;
+      return;
+   }
+   if (!grabEnabled && !allowPointActivate)
+   {
+      s_holdingAny = false;
       held[0] = held[1] = nullptr;
       wasHolding[0] = hands[0].holding;
       wasHolding[1] = hands[1].holding;
@@ -1515,7 +1527,7 @@ void HologramRoom::UpdateGrab(const bool grabEnabled, const bool allowPointActiv
    // 'toLocal' gives the position in the axis of an object from the one of the room, and the size of its unit in meters
    const auto getDistance = [](const float x, const float z, const float dx, const float dz, const float minX, const float maxX, const float minZ, const float maxZ)
    {
-      float enter = 0.f, leave = 10.f; // Meters
+      float enter = 0.f, leave = 6.f; // Meters
       for (const auto& [p, d, low, high] : { std::array { x, dx, minX, maxX }, std::array { z, dz, minZ, maxZ } })
       {
          if (fabsf(d) < 1e-5f)
@@ -1533,16 +1545,17 @@ void HologramRoom::UpdateGrab(const bool grabEnabled, const bool allowPointActiv
    const Matrix3D toPlayfield = hasActiveTable ? Matrix3D::MatrixInverse(playfieldToTracking) : Matrix3D::MatrixIdentity();
    // Single-controller selection: always use the right controller (falling back to left only if right is not tracked)
    const int selectHand = aimHands[1].holding ? 1 : 0;
-   constexpr float maxActivateDist = 2.3f; // Must be near enough to play to activate with Trigger
+   constexpr float maxActivateDist = 2.3f; // Must be near enough to play to select/activate in Browse/Walk mode
+   const float maxSelectDist = grabEnabled ? 6.0f : maxActivateDist;
    for (int hand = 0; hand < 2; hand++)
    {
       Instance* pointed = nullptr;
       int pointedIndex = -1;
       float hitDist = FLT_MAX;
+      bool hitActiveTable = false;
       const VRTableGrab::Hand& aim = aimHands[hand];
       const float* const q = aim.orientation;
       const float fx = -2.f * (q[0] * q[2] + q[3] * q[1]);
-      const float fy = -2.f * (q[1] * q[2] - q[3] * q[0]);
       const float fz = 2.f * (q[0] * q[0] + q[1] * q[1]) - 1.f;
       float dx = fx, dz = fz;
       const float length = sqrtf(dx * dx + dz * dz);
@@ -1551,13 +1564,18 @@ void HologramRoom::UpdateGrab(const bool grabEnabled, const bool allowPointActiv
       {
          dx /= length;
          dz /= length;
-         float best = FLT_MAX;
+         float best = maxSelectDist;
          if (hasActiveTable)
          {
             // The real table, its position being the one of its playfield
             const Vertex3Ds from = toPlayfield.MultiplyVectorNoPerspective({ p.x / VPUToMeters, playfieldToTracking._42, p.z / VPUToMeters });
             const Vertex3Ds to = toPlayfield.MultiplyVectorNoPerspective({ (p.x + dx) / VPUToMeters, playfieldToTracking._42, (p.z + dz) / VPUToMeters });
-            best = getDistance(from.x, from.y, to.x - from.x, to.y - from.y, -60.f, tableWidth + 60.f, tableTop - 200.f, tableBottom + 100.f);
+            const float activeDist = getDistance(from.x, from.y, to.x - from.x, to.y - from.y, -60.f, tableWidth + 60.f, tableTop - 200.f, tableBottom + 100.f);
+            if (activeDist < best)
+            {
+               best = activeDist;
+               hitActiveTable = true;
+            }
          }
          for (size_t i = 0; i < s_instances.size(); i++)
          {
@@ -1576,15 +1594,30 @@ void HologramRoom::UpdateGrab(const bool grabEnabled, const bool allowPointActiv
                pointed = &instance;
                pointedIndex = static_cast<int>(i);
                hitDist = distance;
+               hitActiveTable = false;
             }
          }
       }
+      if (hand == selectHand)
+         pointingAtActiveTable = hitActiveTable;
+
       if (grabEnabled)
       {
-         if (hands[hand].holding && !wasHolding[hand])
-            held[hand] = pointed;
-         else if (!hands[hand].holding)
-            held[hand] = nullptr;
+         if (hand == selectHand)
+         {
+            if (hands[hand].holding && !wasHolding[hand])
+               held[hand] = pointed;
+            else if (!hands[hand].holding)
+               held[hand] = nullptr;
+         }
+         else
+         {
+            // Secondary hand (left) only joins the primary hand's grabbed machine for two-hand scaling
+            if (hands[hand].holding && !wasHolding[hand])
+               held[hand] = held[selectHand];
+            else if (!hands[hand].holding || held[selectHand] == nullptr)
+               held[hand] = nullptr;
+         }
       }
       else
       {
@@ -1592,31 +1625,32 @@ void HologramRoom::UpdateGrab(const bool grabEnabled, const bool allowPointActiv
       }
       wasHolding[hand] = hands[hand].holding;
 
-      if (hand == selectHand && pointed && !hands[hand].holding)
+      if (hand == selectHand && !hands[hand].holding)
       {
-         pointed->pointed = true;
-         if (pointedIndex >= 0)
-            s_selectedIndex = pointedIndex;
-         if (allowPointActivate && pointed->model && pointed->model->hologram)
+         if (pointed)
          {
-            const bool closeEnough = hitDist <= maxActivateDist;
-            if (s_pointedName.empty())
-               s_pointedName = closeEnough
-                  ? pointed->model->hologram->m_name + " — Pull Trigger to activate"s
-                  : pointed->model->hologram->m_name + " — Walk closer to activate"s;
-            if (triggerHeld[hand] && !wasTriggerHeld[hand] && pointedIndex >= 0)
+            pointed->pointed = true;
+            if (pointedIndex >= 0)
+               s_selectedIndex = pointedIndex;
+            if (allowPointActivate && pointed->model && pointed->model->hologram)
             {
-               if (closeEnough)
+               if (s_pointedName.empty())
+                  s_pointedName = pointed->model->hologram->m_name + " — Pull Trigger to activate"s;
+               if (triggerHeld[hand] && !wasTriggerHeld[hand] && pointedIndex >= 0)
                   s_pendingActivateIndex = pointedIndex;
-               else
-                  s_pointedName = "Walk closer to "s + pointed->model->hologram->m_name + " to activate it"s;
             }
+         }
+         else if (grabEnabled && hitActiveTable)
+         {
+            // Pointing at the active table in Move Mode: clear hologram highlight so there's no confusion
+            s_selectedIndex = -1;
          }
       }
       wasTriggerHeld[hand] = triggerHeld[hand];
    }
 
    bool holdingAny = false;
+   const float extraYawDeg = s_pendingHeldYawDeg.exchange(0.f);
    if (grabEnabled)
    {
       const bool isArcade = s_activeRoom.has_value() && s_activeRoom->IsVirtualArcade();
@@ -1634,6 +1668,15 @@ void HologramRoom::UpdateGrab(const bool grabEnabled, const bool allowPointActiv
             if (isArcade)
                instance.subRoom = ArcadeEnvironment::GetSubRoomAt(-0.01f * instance.placement.x, -0.01f * instance.placement.y);
          }
+         if (instance.grab.IsHolding() && fabsf(extraYawDeg) > 1e-4f)
+         {
+            instance.placement.yaw += extraYawDeg;
+            if (instance.placement.yaw > 180.f)
+               instance.placement.yaw -= 360.f;
+            else if (instance.placement.yaw < -180.f)
+               instance.placement.yaw += 360.f;
+            anyMovedDuringGrab = true;
+         }
          holdingAny |= instance.grab.IsHolding();
       }
       for (int hand = 0; hand < 2; hand++)
@@ -1646,7 +1689,7 @@ void HologramRoom::UpdateGrab(const bool grabEnabled, const bool allowPointActiv
       for (Instance& instance : s_instances)
          instance.grab.Update(released, {}, instance.placement);
    }
-
+   s_holdingAny = holdingAny;
    if (!holdingAny && anyMovedDuringGrab)
    {
       anyMovedDuringGrab = false;

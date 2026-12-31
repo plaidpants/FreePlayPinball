@@ -210,7 +210,7 @@ public:
 
    void Update() override
    {
-      if (m_pininput == nullptr)
+      if (m_pininput == nullptr || !m_sessionActive.load(std::memory_order_acquire))
          return;
       XrActiveActionSet activeSet { m_actionSet, XR_NULL_PATH };
       XrActionsSyncInfo syncInfo { XR_TYPE_ACTIONS_SYNC_INFO };
@@ -348,9 +348,12 @@ public:
    float GetStickAxis(const int axis) const { return (axis >= 0 && axis < 4) ? m_sticks[axis].load() : 0.f; }
    void SetGameplayInputEnabled(const bool enabled) { m_gameplayInputEnabled = enabled; }
    void SetUIOpen(const bool open) { m_uiOpen = open; }
+   void SetSessionActive(const bool active) { m_sessionActive.store(active, std::memory_order_release); }
 
    void PlayRumble(const float lowFrequencySpeed, const float highFrequencySpeed, const int ms_duration, const bool kickLow, const bool kickHigh) override
    {
+      if (!m_sessionActive.load(std::memory_order_acquire))
+         return;
       const float amplitude = m_gameplayInputEnabled.load() ? saturate(max(lowFrequencySpeed, highFrequencySpeed)) : 0.f;
       if (amplitude <= 0.f || ms_duration <= 0)
       {
@@ -434,6 +437,7 @@ private:
    std::atomic<float> m_sticks[4] = { 0.f, 0.f, 0.f, 0.f };
    std::atomic<bool> m_gameplayInputEnabled = true;
    std::atomic<bool> m_uiOpen = false;
+   std::atomic<bool> m_sessionActive = false;
    bool m_wasGameplayAllowed = true;
    bool m_viewAdjustModeChanged = false;
    uint64_t m_lastUpdateUs = 0;

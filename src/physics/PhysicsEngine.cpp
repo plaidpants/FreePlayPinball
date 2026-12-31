@@ -371,9 +371,9 @@ void PhysicsEngine::UpdatePhysics(uint64_t targetTimeUs)
    }
    #endif
 
-   // When paused or after debugging, shift whole game forward in time
+   // When paused, after debugging, or after a >1s OS sleep/suspend jump, shift whole game forward in time
    // TODO not sure why we would need noTimeCorrect, as pause should already have shifted the timings
-   if (!g_pplayer->IsPlaying() || g_pplayer->m_noTimeCorrect)
+   if (!g_pplayer->IsPlaying() || g_pplayer->m_noTimeCorrect || (initial_time_usec > m_curPhysicsFrameTime + 1000000ULL))
    {
       const uint64_t curPhysicsFrameTime = m_startTime_usec + (uint64_t)(g_pplayer->m_time_sec * 1000000.0);
       if (initial_time_usec > curPhysicsFrameTime)
