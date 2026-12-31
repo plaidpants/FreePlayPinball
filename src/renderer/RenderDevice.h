@@ -371,6 +371,7 @@ private:
 public:
    void EnterVRStandby();
    void ExitVRStandby();
+   bool IsInVRStandby() const { return m_vrStandby; }
    void ResetForTableSwitch();
 private:
    void BGFXOpenXRRenderLoop(const bgfx::Init& init);

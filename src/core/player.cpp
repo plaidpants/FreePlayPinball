@@ -981,7 +981,11 @@ Player::Player(PinTable *const table, const PlayMode playMode)
    #ifdef ENABLE_BGFX
    auto LockFrameMutex = [this]()
    {
+      #ifdef ENABLE_XR
+      while ((!m_renderer->m_renderDevice->IsInVRStandby() && m_renderer->m_renderDevice->m_framePending) || !m_renderer->m_renderDevice->m_frameMutex.try_lock())
+      #else
       while (m_renderer->m_renderDevice->m_framePending || !m_renderer->m_renderDevice->m_frameMutex.try_lock())
+      #endif
       {
          ProcessOSMessages();
          Sleep(0);
@@ -990,7 +994,11 @@ Player::Player(PinTable *const table, const PlayMode playMode)
    // Display the loading progress in the headset (must own the frame mutex)
    auto UpdateLoadingScreen = [this, &LockFrameMutex](const string &text)
    {
+      #ifdef ENABLE_XR
+      if (IsVR() && !m_renderer->m_renderDevice->IsInVRStandby() && !m_renderer->m_renderDevice->m_framePending)
+      #else
       if (IsVR() && !m_renderer->m_renderDevice->m_framePending)
+      #endif
       {
          SubmitLoadingFrame(text, m_progressDialog.GetProgress() / 100.f);
          LockFrameMutex();
@@ -1428,7 +1436,11 @@ Player::Player(PinTable *const table, const PlayMode playMode)
 
    #if defined(ENABLE_XR) && defined(ENABLE_BGFX)
    if (reusedRenderDevice != nullptr)
+   {
       reusedRenderDevice->ExitVRStandby();
+      m_renderer->m_renderDevice->m_frameMutex.unlock();
+      LockFrameMutex();
+   }
    #endif
 
    if (m_renderer->IsUsingStaticPrepass())
