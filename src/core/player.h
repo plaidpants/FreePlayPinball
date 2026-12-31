@@ -58,7 +58,8 @@ public:
       EditPOV,
       LiveEdit,
       FullEdit,
-      CaptureAttract
+      CaptureAttract,
+      Room // Persistent VR room with holograms only (no active pinball machine)
    };
 
    Player(PinTable *const table, const PlayMode playMode);
@@ -79,6 +80,7 @@ public:
    bool m_tblMirrorEnabled = false; // Mirror tables left to right.  This is activated by a cheat during table selection.
 
    bool IsEditorMode() const { return m_playMode == PlayMode::FullEdit; }
+   bool IsRoomMode() const { return m_playMode == PlayMode::Room; }
    const PlayMode m_playMode;
 
    uint64_t m_timeUpdateTimeStamp = 0; // Timestamp in computer time that correspond to last update of game time

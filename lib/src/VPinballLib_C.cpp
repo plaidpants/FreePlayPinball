@@ -141,6 +141,18 @@ VPINBALLAPI VPINBALL_STATUS VPinballLoadTable(const char* pPath)
    return VPinballLib::VPinballLib::Instance().LoadTable(pPath);
 }
 
+VPINBALLAPI VPINBALL_STATUS VPinballLoadRoom(const char* pRoomId)
+{
+   return VPinballLib::VPinballLib::Instance().LoadRoom(pRoomId ? pRoomId : "");
+}
+
+VPINBALLAPI const char* VPinballListRooms()
+{
+   thread_local string json;
+   json = VPinballLib::VPinballLib::Instance().ListRoomsJson();
+   return json.c_str();
+}
+
 VPINBALLAPI VPINBALL_STATUS VPinballExtractTableScript(const char* pPath)
 {
    if (pPath == nullptr)

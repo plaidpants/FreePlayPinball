@@ -30,6 +30,8 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -75,6 +77,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import org.koin.androidx.compose.koinViewModel
+import org.vpinball.app.BuildConfig
 import org.vpinball.app.Link
 import org.vpinball.app.R
 import org.vpinball.app.SAFFileSystem
@@ -82,6 +85,7 @@ import org.vpinball.app.Table
 import org.vpinball.app.TableManager
 import org.vpinball.app.TablePack
 import org.vpinball.app.TableViewMode
+import org.vpinball.app.VPinballManager
 import org.vpinball.app.VPinballModel
 import org.vpinball.app.ui.screens.common.ProgressOverlay
 import org.vpinball.app.ui.screens.settings.SettingsBottomSheet
@@ -300,6 +304,56 @@ fun LandingScreen(
                             }
                         },
                         actions = {
+                            if (BuildConfig.IS_VR) {
+                                var showRoomsMenu by remember { mutableStateOf(false) }
+                                var rooms by remember { mutableStateOf(emptyList<VPinballManager.RoomSummary>()) }
+                                Box {
+                                    TextButton(
+                                        onClick = {
+                                            rooms = VPinballManager.listRooms()
+                                            showRoomsMenu = true
+                                        }
+                                    ) {
+                                        Text(
+                                            text = "Enter Room",
+                                            color = Color.VpxDarkYellow,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 15.sp,
+                                        )
+                                    }
+                                    DropdownMenu(
+                                        expanded = showRoomsMenu,
+                                        onDismissRequest = { showRoomsMenu = false },
+                                    ) {
+                                        if (rooms.isEmpty()) {
+                                            DropdownMenuItem(
+                                                text = { Text("Mixed Reality Room") },
+                                                onClick = {
+                                                    showRoomsMenu = false
+                                                    if (vpinballModel.activeTable == null && vpinballModel.activeRoomId == null) {
+                                                        vpinballModel.activeRoomId = "mr_default"
+                                                        vpinballModel.showHUD("Mixed Reality Room", "Entering room...")
+                                                    }
+                                                },
+                                            )
+                                        } else {
+                                            rooms.forEach { room ->
+                                                val tag = if (room.type == "arcade") "Arcade" else "MR"
+                                                DropdownMenuItem(
+                                                    text = { Text("${room.name} ($tag · ${room.machineCount}/${room.maxMachines})") },
+                                                    onClick = {
+                                                        showRoomsMenu = false
+                                                        if (vpinballModel.activeTable == null && vpinballModel.activeRoomId == null) {
+                                                            vpinballModel.activeRoomId = room.id
+                                                            vpinballModel.showHUD(room.name, "Entering room...")
+                                                        }
+                                                    },
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             Box {
                                 IconButton(onClick = { showTableListModeMenu = true }) {
                                     Icon(

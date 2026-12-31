@@ -125,6 +125,7 @@ object VPinballManager : KoinComponent {
                 VPinballEvent.PLAYER_CLOSED -> {
                     val tableToCleanup = viewModel.activeTable
                     viewModel.activeTable = null
+                    viewModel.activeRoomId = null
                     CoroutineScope(Dispatchers.Main).launch {
                         viewModel.isPlaying = false
                         viewModel.hideHUD()
@@ -220,7 +221,7 @@ object VPinballManager : KoinComponent {
     }
 
     /** True from the moment a table starts loading until it is closed. */
-    fun isGameActive(): Boolean = playerActivity != null || mainActivity?.viewModel?.let { it.isPlaying || it.activeTable != null } == true
+    fun isGameActive(): Boolean = playerActivity != null || mainActivity?.viewModel?.let { it.isPlaying || it.activeTable != null || it.activeRoomId != null } == true
 
     fun getDisplaySize(): Size {
         return displaySize
@@ -305,9 +306,55 @@ object VPinballManager : KoinComponent {
         }
     }
 
+    data class RoomSummary(val id: String, val name: String, val type: String, val machineCount: Int, val maxMachines: Int)
+
+    fun listRooms(): List<RoomSummary> {
+        if (!isInitialized()) return emptyList()
+        return try {
+            val raw = vpinballJNI.VPinballListRooms() ?: return emptyList()
+            val arr = org.json.JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.getJSONObject(i)
+                    add(
+                        RoomSummary(
+                            id = obj.optString("id"),
+                            name = obj.optString("name"),
+                            type = obj.optString("type", "mr"),
+                            machineCount = obj.optInt("machineCount", 0),
+                            maxMachines = obj.optInt("maxMachines", 6),
+                        )
+                    )
+                }
+            }
+        } catch (e: Exception) {
+            log(VPinballLogLevel.WARN, "Failed to list rooms: ${e.message}")
+            emptyList()
+        }
+    }
+
+    suspend fun loadRoom(roomId: String): Boolean {
+        val viewModel = mainActivity?.viewModel ?: return false
+        return withContext(Dispatchers.IO) {
+            if (vpinballJNI.VPinballLoadRoom(roomId) == VPinballStatus.SUCCESS.value) {
+                true
+            } else {
+                log(VPinballLogLevel.ERROR, "Unable to load room: $roomId")
+                delay(500)
+                withContext(Dispatchers.Main) {
+                    viewModel.activeRoomId = null
+                    viewModel.hideHUD()
+                    LandingScreenViewModel.triggerError("Unable to enter room.")
+                }
+                false
+            }
+        }
+    }
+
     fun play() {
-        if (mainActivity?.viewModel?.activeTable == null) {
-            log(VPinballLogLevel.ERROR, "No table loaded for playback")
+        val vm = mainActivity?.viewModel
+        if (vm?.activeTable == null && vm?.activeRoomId == null) {
+            log(VPinballLogLevel.ERROR, "No table or room loaded for playback")
             return
         }
 

@@ -72,7 +72,10 @@ public:
    VPINBALL_STATUS ExtractTableScript(const string& tablePath);
    VPINBALL_STATUS Play();
    VPINBALL_STATUS Stop();
+   VPINBALL_STATUS LoadRoom(const string& roomId);
+   string ListRoomsJson();
    void RequestTableSwitch(const std::filesystem::path& tablePath);
+   void RequestDeactivateToRoom();
 #if defined(ENABLE_XR) && defined(ENABLE_BGFX)
    void SavePersistentVRHost(VRDevice* vrDevice, VPX::Window* playfieldWnd, RenderDevice* renderDevice);
    bool TakePersistentVRHost(VRDevice*& vrDevice, VPX::Window*& playfieldWnd, RenderDevice*& renderDevice);
@@ -101,6 +104,8 @@ private:
    std::queue<SDL_Event> m_eventQueue;
    std::mutex m_eventMutex;
    bool m_captureInProgress = false;
+   bool m_nextPlayIsRoom = false;
+   bool m_pendingRoomSwitch = false;
    std::filesystem::path m_pendingTableSwitch;
 #if defined(ENABLE_XR) && defined(ENABLE_BGFX)
    VRDevice* m_persistentVRDevice = nullptr;

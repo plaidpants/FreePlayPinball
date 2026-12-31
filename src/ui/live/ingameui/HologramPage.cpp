@@ -35,27 +35,75 @@ void HologramPage::BuildPage()
    }
 
    m_wasBusy = room->IsBusy();
-   AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Header, "This table"s));
-   if (room->IsBusy())
-      AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Info, "A hologram is being made: it is added to the list below when it is ready"s));
+   const bool isRoomMode = m_player->IsRoomMode();
+
+   // Persistent Room section
+   const std::optional<PersistentRoom::Manifest> activeRoom = HologramRoom::GetActiveRoom();
+   const vector<PersistentRoom::Manifest> allRooms = PersistentRoom::ListRooms();
+   if (activeRoom.has_value())
+   {
+      const size_t totalMachines = HologramRoom::GetCount() + (isRoomMode ? 0 : 1);
+      AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Header,
+         std::format("Room: {} ({}/{})", activeRoom->name, totalMachines, activeRoom->maxMachines)));
+      AddItem(std::make_unique<InGameUIItem>("Save Room Layout"s,
+         "Save the current positions and scales of all machines in this room"s,
+         [this, room]()
+         {
+            m_player->m_liveUI->PushNotification(room->SaveActiveRoom() ? "Room layout saved"s : "Could not save room layout"s, 2000);
+         }));
+   }
    else
-      AddItem(std::make_unique<InGameUIItem>("Record Hologram"s,
-         std::format("Select to record the lamps and the display of this table for {:.0f} seconds, without the sound.\nDo it when no game is started. It replaces the previous recording of this table", HologramRoom::RecordingLength),
+   {
+      AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Header, "Persistent Rooms"s));
+   }
+
+   for (const PersistentRoom::Manifest& r : allRooms)
+   {
+      if (activeRoom.has_value() && r.id == activeRoom->id)
+         continue;
+      const string typeLabel = r.IsMixedReality() ? "Mixed Reality"s : "Virtual Arcade"s;
+      AddItem(std::make_unique<InGameUIItem>(std::format("Load {} ({})", r.name, typeLabel),
+         std::format("Load {} ({} saved machine(s), max {})", r.name, r.machines.size(), r.maxMachines),
+         [this, room, id = r.id]()
+         {
+            m_player->m_liveUI->HideUI();
+            room->LoadPersistentRoom(id);
+            RequestRebuild();
+         }));
+   }
+
+   if (!isRoomMode)
+   {
+      AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Header, "Active Machine"s));
+      AddItem(std::make_unique<InGameUIItem>("Deactivate Machine"s,
+         "Cleanly shut down this machine (saving high scores) and return to browsing the room as holograms"s,
          [this, room]()
          {
             m_player->m_liveUI->HideUI();
-            room->Record();
+            room->DeactivateActiveTable();
          }));
+      if (room->IsBusy())
+         AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Info, "A hologram is being made: it is added to the list below when it is ready"s));
+      else
+         AddItem(std::make_unique<InGameUIItem>("Record Hologram"s,
+            std::format("Select to record the lamps and the display of this table for {:.0f} seconds, without the sound.\nDo it when no game is started. It replaces the previous recording of this table", HologramRoom::RecordingLength),
+            [this, room]()
+            {
+               m_player->m_liveUI->HideUI();
+               room->Record();
+            }));
+   }
 
    AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Header, "Add to the room"s));
    const vector<HologramRoom::Recording> recordings = HologramRoom::GetRecordings();
    if (recordings.empty())
       AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Info, HologramRoom::HasOldRecordings() ? "Recordings made with a previous test version can not be used anymore: record them again"s : "Nothing was recorded yet"s));
    for (const HologramRoom::Recording& recording : recordings)
-      AddItem(std::make_unique<InGameUIItem>("Add "s + recording.name, "Select to add a hologram of this table beside the ones which are there. You can add several of them"s,
+      AddItem(std::make_unique<InGameUIItem>("Add "s + recording.name, "Select to add a hologram of this table to this room"s,
          [this, room, path = recording.path]()
          {
-            m_player->m_liveUI->PushNotification(room->Add(path) ? std::format("Added, {} in the room", HologramRoom::GetCount()) : "This hologram can not be read: record it again"s, 2500);
+            if (room->Add(path))
+               m_player->m_liveUI->PushNotification(std::format("Added, {} in the room", HologramRoom::GetCount()), 2500);
             RequestRebuild();
          }));
 
@@ -66,20 +114,23 @@ void HologramPage::BuildPage()
       {
          if (target.tablePath.empty() || target.isCurrentTable)
             continue;
-         AddItem(std::make_unique<InGameUIItem>("Switch to "s + target.name,
-            "Select to play this table in its current spot. The current table stays in the room as a hologram if it was recorded"s,
+         AddItem(std::make_unique<InGameUIItem>((isRoomMode ? "Activate "s : "Switch to "s) + target.name,
+            "Select to activate and play this table in its current spot. You can also point at it and pull Trigger"s,
             [this, room, index = target.instanceIndex]()
             {
                m_player->m_liveUI->HideUI();
                room->SwitchTo(index);
             }));
       }
-      AddItem(std::make_unique<InGameUIItem>("Move"s, "Select, then point at a hologram and hold a grip to move and turn it, or both to change its size.\nThe table is moved in the same way. Open the menu again to finish"s,
-         [this]()
-         {
-            m_player->m_liveUI->HideUI();
-            m_player->m_pininput.StartVRTableMove();
-         }));
+      if (!isRoomMode)
+      {
+         AddItem(std::make_unique<InGameUIItem>("Move"s, "Select, then point at a hologram and hold a grip to move and turn it, or both to change its size.\nThe table is moved in the same way. Open the menu again to finish"s,
+            [this]()
+            {
+               m_player->m_liveUI->HideUI();
+               m_player->m_pininput.StartVRTableMove();
+            }));
+      }
       AddItem(std::make_unique<InGameUIItem>("Place All on Floor"s, "Stand all holograms in the room level on the floor"s,
          [this]()
          {

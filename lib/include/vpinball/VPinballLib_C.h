@@ -77,6 +77,8 @@ VPINBALLAPI const char* VPinballGetPath(VPINBALL_PATH pathType);
 // Player
 
 VPINBALLAPI VPINBALL_STATUS VPinballLoadTable(const char* pPath);
+VPINBALLAPI VPINBALL_STATUS VPinballLoadRoom(const char* pRoomId);
+VPINBALLAPI const char* VPinballListRooms();
 VPINBALLAPI VPINBALL_STATUS VPinballExtractTableScript(const char* pPath);
 VPINBALLAPI VPINBALL_STATUS VPinballPlay();
 VPINBALLAPI VPINBALL_STATUS VPinballStop();

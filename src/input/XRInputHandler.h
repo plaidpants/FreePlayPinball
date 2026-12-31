@@ -218,14 +218,24 @@ public:
       syncInfo.activeActionSets = &activeSet;
       xrSyncActions(m_session, &syncInfo);
 
+      const bool gameplayAllowed = m_gameplayInputEnabled.load() || m_uiOpen.load();
+      const bool gameplayJustDisabled = m_wasGameplayAllowed && !gameplayAllowed;
+      m_wasGameplayAllowed = gameplayAllowed;
+
       for (auto& t : m_trackers)
       {
          XrActionStateGetInfo getInfo { XR_TYPE_ACTION_STATE_GET_INFO, nullptr, t.action };
+
+         // Menu button (2) and VR view adjust buttons (8=X, 9=Y, 12=LeftStickClick) always pass through
+         const bool isSystemOrUIButton = (t.pinInputId == 2 || t.pinInputId == 8 || t.pinInputId == 9 || t.pinInputId == 12);
 
          if (t.type == XR_ACTION_TYPE_BOOLEAN_INPUT)
          {
             XrActionStateBoolean state { XR_TYPE_ACTION_STATE_BOOLEAN };
             xrGetActionStateBoolean(m_session, &getInfo, &state);
+
+            if (t.gripHand >= 0 && state.isActive && state.changedSinceLastSync)
+               m_grips[t.gripHand] = state.currentState;
 
             if (m_viewAdjustHandler && t.gripHand >= 0)
             {
@@ -233,6 +243,12 @@ public:
                   m_viewAdjustGrips[t.gripHand] = state.currentState;
                if (state.currentState)
                   continue; // Not sent to the game
+            }
+            if (!gameplayAllowed && !isSystemOrUIButton)
+            {
+               if (gameplayJustDisabled)
+                  m_pininput->PushButtonEvent(m_joyId, t.pinInputId, usec() * 1000ULL, false);
+               continue;
             }
             if (state.isActive && state.changedSinceLastSync)
             {
@@ -246,6 +262,17 @@ public:
             xrGetActionStateFloat(m_session, &getInfo, &state);
 
             float value = state.currentState;
+            // Always track analog triggers (16=left, 17=right) and grips for room interactions
+            if (state.isActive)
+            {
+               if (t.pinInputId == 16)
+                  m_triggers[0] = value > (m_triggers[0].load() ? 0.4f : 0.6f);
+               else if (t.pinInputId == 17)
+                  m_triggers[1] = value > (m_triggers[1].load() ? 0.4f : 0.6f);
+               if (t.gripHand >= 0)
+                  m_grips[t.gripHand] = value > (m_grips[t.gripHand].load() ? 0.4f : 0.6f);
+            }
+
             if (m_viewAdjustHandler && t.viewAdjustAxis >= 0)
             {
                // In view adjust mode, the stick is used to adjust the view: report it as centered to the game (no nudge, plunger or UI navigation)
@@ -257,6 +284,19 @@ public:
                // Holds the table, instead of being sent to the game
                m_viewAdjustGrips[t.gripHand] = value > (m_viewAdjustGrips[t.gripHand] ? 0.4f : 0.6f);
                value = 0.f;
+            }
+            if (!gameplayAllowed)
+            {
+               if (gameplayJustDisabled)
+               {
+                  m_pininput->PushAxisEvent(m_joyId, t.pinInputId, usec() * 1000ULL, 0.f);
+                  if (t.squeezeClickId >= 0 && t.squeezed)
+                  {
+                     t.squeezed = false;
+                     m_pininput->PushButtonEvent(m_joyId, static_cast<uint16_t>(t.squeezeClickId), usec() * 1000ULL, false);
+                  }
+               }
+               continue;
             }
             if (state.isActive && (state.changedSinceLastSync || (m_viewAdjustModeChanged && t.viewAdjustAxis >= 0)))
             {
@@ -295,6 +335,10 @@ public:
 
    // Grips do not reach the game while a handler is set, as they are used to hold the table. Can be called from any thread
    bool IsViewAdjustGripHeld(const int hand) const { return m_viewAdjustGrips[hand]; }
+   bool IsGripHeld(const int hand) const { return m_grips[hand]; }
+   bool IsTriggerHeld(const int hand) const { return m_triggers[hand]; }
+   void SetGameplayInputEnabled(const bool enabled) { m_gameplayInputEnabled = enabled; }
+   void SetUIOpen(const bool open) { m_uiOpen = open; }
 
    void PlayRumble(const float lowFrequencySpeed, const float highFrequencySpeed, const int ms_duration, const bool kickLow, const bool kickHigh) override
    {
@@ -376,6 +420,11 @@ private:
    std::function<void(float, float, float, float, float)> m_viewAdjustHandler;
    std::array<float, 4> m_viewAdjustAxes {};
    std::atomic<bool> m_viewAdjustGrips[2] = { false, false };
+   std::atomic<bool> m_grips[2] = { false, false };
+   std::atomic<bool> m_triggers[2] = { false, false };
+   std::atomic<bool> m_gameplayInputEnabled = true;
+   std::atomic<bool> m_uiOpen = false;
+   bool m_wasGameplayAllowed = true;
    bool m_viewAdjustModeChanged = false;
    uint64_t m_lastUpdateUs = 0;
 

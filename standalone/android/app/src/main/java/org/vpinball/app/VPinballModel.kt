@@ -13,6 +13,7 @@ import kotlinx.coroutines.launch
 class VPinballModel : ViewModel() {
     var tables by mutableStateOf(emptyList<Table>())
     var activeTable: Table? = null
+    var activeRoomId by mutableStateOf<String?>(null)
     var isPlaying by mutableStateOf(false)
     var webServerURL by mutableStateOf<String?>(null)
     var hudTitle by mutableStateOf<String?>(null)

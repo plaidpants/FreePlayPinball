@@ -164,6 +164,21 @@ JNIEXPORT jint JNICALL Java_org_vpinball_app_jni_VPinballJNI_VPinballLoadTable(J
    return status;
 }
 
+JNIEXPORT jint JNICALL Java_org_vpinball_app_jni_VPinballJNI_VPinballLoadRoom(JNIEnv* env, jobject obj, jstring roomId)
+{
+   const char* pRoomId = roomId ? env->GetStringUTFChars(roomId, nullptr) : nullptr;
+   VPINBALL_STATUS status = VPinballLoadRoom(pRoomId);
+   if (pRoomId)
+      env->ReleaseStringUTFChars(roomId, pRoomId);
+   return status;
+}
+
+JNIEXPORT jstring JNICALL Java_org_vpinball_app_jni_VPinballJNI_VPinballListRooms(JNIEnv* env, jobject obj)
+{
+   const char* pJson = VPinballListRooms();
+   return env->NewStringUTF(pJson ? pJson : "[]");
+}
+
 JNIEXPORT jint JNICALL Java_org_vpinball_app_jni_VPinballJNI_VPinballExtractTableScript(JNIEnv* env, jobject obj, jstring path)
 {
    const char* pPath = env->GetStringUTFChars(path, nullptr);

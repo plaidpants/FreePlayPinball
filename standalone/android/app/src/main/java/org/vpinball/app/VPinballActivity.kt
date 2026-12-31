@@ -117,6 +117,19 @@ class VPinballActivity : ComponentActivity() {
             }
         }
 
+        LaunchedEffect(viewModel.showHUD, viewModel.activeRoomId) {
+            if (viewModel.showHUD && viewModel.activeRoomId != null && viewModel.activeTable == null) {
+                val roomId = viewModel.activeRoomId!!
+                val success = VPinballManager.loadRoom(roomId)
+                if (success) {
+                    if (useVrShell) VrShell.pause()
+                    val intent = Intent(this@VPinballActivity, VPinballPlayerActivity::class.java)
+                    startActivity(intent)
+                    @Suppress("DEPRECATION") overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out)
+                }
+            }
+        }
+
         VPinballContent(viewModel = viewModel)
     }
 

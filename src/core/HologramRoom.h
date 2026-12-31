@@ -2,12 +2,14 @@
 
 #pragma once
 
+#include "core/PersistentRoom.h"
 #include "math/matrix.h"
 #include "renderer/Hologram.h"
 #include "renderer/VRTableGrab.h"
 
 #include <map>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <unordered_map>
 
@@ -39,11 +41,20 @@ public:
    };
    static vector<Recording> GetRecordings();
    static bool HasOldRecordings(); // Which can't be read by this version
-   bool Add(const std::filesystem::path& path); // Next to the table
+   bool Add(const std::filesystem::path& path); // Next to the table (or in front of player in Room mode)
    void RemoveLast();
    void RemoveAll();
    static size_t GetCount();
    static size_t GetTriangleCount() { return s_drawnTriangles; } // Drawn by the last frame
+
+   // Persistent room management
+   static void RequestPendingRoomLoad(const string& roomId);
+   void ApplyPendingRoomLoad();
+   bool LoadPersistentRoom(const string& roomId);
+   bool SaveActiveRoom();
+   void SaveActiveRoomIfNeeded();
+   static void MarkRoomDirty();
+   static std::optional<PersistentRoom::Manifest> GetActiveRoom();
 
    struct SwitchTarget
    {
@@ -54,6 +65,7 @@ public:
    };
    vector<SwitchTarget> GetSwitchTargets() const;
    bool SwitchTo(size_t instanceIndex);
+   bool DeactivateActiveTable(); // Cleanly shut down active machine (saving high scores) and return to Room mode
    void OnTableLoaded(); // Removes the target hologram once the live table finished loading
    void SetKeepGpuResources(bool keep) { m_keepGpuResources = keep; }
    static void PlaceAllOnFloor(float floorHeight);
@@ -62,8 +74,10 @@ public:
    void Update(); // Called for each frame by the logic thread
    void Render(Renderer* renderer); // Called while the scene is prepared
 
-   // Called by the render thread when moving things by hand. Takes the hands which point at a hologram (they are then released for the table)
-   static void UpdateGrab(bool enabled, VRTableGrab::Hand hands[2], const Matrix3D& playfieldToTracking, float tableWidth, float tableTop, float tableBottom, bool hasFloor, float floor);
+   // Called by the render thread when moving things by hand or pointing to activate.
+   // Takes the hands which point at a hologram (they are then released for the table).
+   static void UpdateGrab(bool grabEnabled, bool allowPointActivate, bool hasActiveTable, VRTableGrab::Hand hands[2], const bool triggerHeld[2],
+      const Matrix3D& playfieldToTracking, float tableWidth, float tableTop, float tableBottom, bool hasFloor, float floor);
 
 private:
    struct Model // Shared by the copies of the same table
@@ -87,11 +101,14 @@ private:
       std::shared_ptr<Model> model;
       VRTableGrab::Placement placement; // The offset is the opposite of the horizontal position, see VRTableGrab
       VRTableGrab grab;
+      int subRoom = 0;
       bool pointed = false;
       bool switchingOut = false; // Kept visible during loading, then removed when the live table starts
       Hologram::Detail detail = Hologram::Far;
    };
    bool m_keepGpuResources = false;
+   string m_lastPointedHint;
+   unsigned int m_pointHintNotification = 0;
    static std::filesystem::path FindTablePath(const std::filesystem::path& hologramPath, const std::filesystem::path& currentTablePath);
    static vector<Instance> s_instances;
    static std::mutex s_mutex; // Of the list and of the placements
@@ -99,6 +116,11 @@ private:
    static std::atomic<bool> s_shown;
    static bool s_hasPendingTablePlacement;
    static VRTableGrab::Placement s_pendingTablePlacement;
+   static std::optional<PersistentRoom::Manifest> s_activeRoom;
+   static string s_pendingRoomLoadId;
+   static std::atomic<bool> s_roomDirty;
+   static std::atomic<int> s_pendingActivateIndex;
+   static string s_pointedName;
 
    enum class State
    {

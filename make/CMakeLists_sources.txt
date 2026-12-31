@@ -79,6 +79,8 @@ set(VPX_SOURCES
 
    src/core/HologramRoom.cpp
    src/core/HologramRoom.h
+   src/core/PersistentRoom.cpp
+   src/core/PersistentRoom.h
    src/renderer/Hologram.cpp
    src/renderer/Hologram.h
 

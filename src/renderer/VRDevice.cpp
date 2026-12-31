@@ -14,6 +14,7 @@
 #include "renderer/RenderTarget.h"
 #include "renderer/Sampler.h"
 #include "renderer/VertexBuffer.h"
+#include "ui/live/LiveUI.h"
 
 // MSVC Concurrency Viewer support
 // This requires to add the MSVC Concurrency SDK to the project
@@ -2178,29 +2179,72 @@ void VRDevice::UpdateFloorHeight(XrTime time, const vector<XrView>& views)
 
 void VRDevice::UpdateTableGrab()
 {
+   const bool isRoomMode = g_pplayer && g_pplayer->IsRoomMode();
+   const bool liveUIOpen = g_pplayer && g_pplayer->m_liveUI && g_pplayer->m_liveUI->IsOpened();
+   const PinTable* const table = g_pplayer ? g_pplayer->m_ptable : nullptr;
+   const float scale = ComputeScale();
+
+   // Proximity + in-front-of-machine check: gameplay inputs only apply when standing near & generally in front of the active machine.
+   // Accounts for tiny/miniature scales by keeping a comfortable minimum reach (~1.35 m front, ~0.95 m lateral).
+   bool inPlayZone = !isRoomMode;
+   if (!isRoomMode && table && m_uiHeadValid && HologramRoom::IsShown())
+   {
+      constexpr float vpuToMeters = static_cast<float>(0.0254 * 1.0625 / 50.);
+      const Matrix3D toPlayfield = Matrix3D::MatrixInverse(m_pfWorld.m_toWorld);
+      const Vertex3Ds headPF = toPlayfield.MultiplyVectorNoPerspective({
+         m_uiHead.m_position.x / vpuToMeters,
+         m_uiHead.m_position.y / vpuToMeters,
+         m_uiHead.m_position.z / vpuToMeters });
+      const float centerX = 0.5f * (table->m_left + table->m_right);
+      const float dxMeters = (headPF.x - centerX) * vpuToMeters * scale;
+      const float dyMeters = (headPF.y - table->m_bottom) * vpuToMeters * scale;
+      static bool wasInPlayZone = true;
+      const float margin = wasInPlayZone ? 0.15f : 0.f;
+      const float maxFront = max(1.35f, 1.85f * scale) + margin;
+      const float minFront = -0.40f * scale - margin;
+      const float maxSide = max(0.95f, 1.15f * scale) + margin;
+      inPlayZone = (dyMeters >= minFront && dyMeters <= maxFront && fabsf(dxMeters) <= maxSide);
+      wasInPlayZone = inPlayZone;
+   }
+
+   if (m_xrInputHandler)
+   {
+      m_xrInputHandler->SetUIOpen(liveUIOpen);
+      m_xrInputHandler->SetGameplayInputEnabled(inPlayZone);
+   }
+
+   const bool hologramGrabEnabled = (m_grabEnabled || (isRoomMode && !liveUIOpen));
+   const bool allowPointActivate = !liveUIOpen && !m_grabEnabled && !inPlayZone;
+
    VRTableGrab::Hand hands[2];
-   if (m_grabEnabled && m_xrInputHandler)
+   bool triggerHeld[2] = { false, false };
+   if (m_xrInputHandler)
+   {
       for (int hand = 0; hand < 2; hand++)
       {
          const ControllerPose& pose = m_controllerPoses[hand];
-         hands[hand].holding = pose.tracked && m_xrInputHandler->IsViewAdjustGripHeld(hand);
+         const bool gripHeld = isRoomMode ? m_xrInputHandler->IsGripHeld(hand) : m_xrInputHandler->IsViewAdjustGripHeld(hand);
+         hands[hand].holding = pose.tracked && hologramGrabEnabled && gripHeld;
          hands[hand].position = { pose.position.x, pose.position.y, pose.position.z };
          hands[hand].orientation[0] = pose.orientation.x;
          hands[hand].orientation[1] = pose.orientation.y;
          hands[hand].orientation[2] = pose.orientation.z;
          hands[hand].orientation[3] = pose.orientation.w;
+         triggerHeld[hand] = pose.tracked && m_xrInputHandler->IsTriggerHeld(hand);
       }
+   }
    #if defined(ENABLE_BGFX)
+   if (table)
    {
-      const PinTable* const table = g_pplayer->m_ptable;
-      HologramRoom::UpdateGrab(m_grabEnabled, hands, m_pfWorld.m_toWorld, table->m_right - table->m_left, table->m_top, table->m_bottom, true, GetFloorHeight());
+      HologramRoom::UpdateGrab(hologramGrabEnabled, allowPointActivate, !isRoomMode, hands, triggerHeld,
+         m_pfWorld.m_toWorld, table->m_right - table->m_left, table->m_top, table->m_bottom, true, GetFloorHeight());
    }
    #endif
+   if (isRoomMode || !m_grabEnabled || !table)
+      return;
    // Changing the size means that the table does not have to fit a real lockbar anymore
    if (hands[0].holding && hands[1].holding && m_fitLockbar)
       SetTableScale(m_scale);
-   const PinTable* const table = g_pplayer->m_ptable;
-   const float scale = ComputeScale();
    const VRTableGrab::Table geometry { 0.5f * VPUTOCM(table->m_bottom - 3.f * table->m_top), LockbarToPlayfield, m_fitLockbar ? m_lockbarHeight : GetStandingLockbarHeight(1.f), m_fitLockbar, m_floorKnown, GetFloorHeight() };
    VRTableGrab::Placement placement { m_orientation, m_tableYaw, m_tablePos.x, m_tablePos.y, m_tablePos.z + GetFloorHeight() + GetStandingLockbarHeight(scale), scale };
    if (!m_tableGrab.Update(hands, geometry, placement))
@@ -2212,6 +2256,9 @@ void VRDevice::UpdateTableGrab()
       m_tableScale = placement.scale;
    m_tablePos.z = clamp(placement.height - GetFloorHeight() - GetStandingLockbarHeight(ComputeScale()), -100.f, 100.f);
    m_worldDirty = true;
+   #if defined(ENABLE_BGFX)
+   HologramRoom::MarkRoomDirty();
+   #endif
 }
 
 VRDevice::ViewAdjustMode VRDevice::ToggleViewAdjustMode(ViewAdjustMode mode)

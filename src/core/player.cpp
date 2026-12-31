@@ -934,7 +934,10 @@ Player::Player(PinTable *const table, const PlayMode playMode)
    m_liveUI->m_ballControl.LoadSettings(m_ptable->m_settings);
    #if defined(ENABLE_XR) && defined(ENABLE_BGFX)
    if (IsVR() && g_isMobile)
+   {
       m_holograms = std::make_unique<HologramRoom>(this);
+      m_holograms->ApplyPendingRoomLoad();
+   }
    if (reusedRenderDevice != nullptr)
       reusedRenderDevice->ExitVRStandby();
    #endif
@@ -1304,7 +1307,7 @@ Player::Player(PinTable *const table, const PlayMode playMode)
       }
    }
 
-   if (!IsEditorMode())
+   if (!IsEditorMode() && !IsRoomMode())
    {
       PLOGI << "Starting script" << PageTables(); // For profiling
       m_progressDialog.SetProgress("Starting Game Scripts..."s, m_progressDialog.GetProgress() + progressVisualLength);
@@ -1455,7 +1458,7 @@ Player::Player(PinTable *const table, const PlayMode playMode)
    m_physics->StartPhysics();
 
    #if defined(ENABLE_XR)
-   if (IsVR() && m_vrDevice)
+   if (IsVR() && m_vrDevice && !IsRoomMode())
       m_vrDevice->MeasureTableFeetNow();
    #endif
    m_isLoading = false;
@@ -1533,7 +1536,7 @@ Player::~Player()
    m_pluginAPI.OnGameEnd();
 
    // signal the script that the game is now exited to allow any cleanup
-   if (!IsEditorMode())
+   if (!IsEditorMode() && !IsRoomMode())
    {
       m_ptable->FireVoidEvent(DISPID_GameEvents_Exit);
       if (m_detectScriptHang && g_pvp)
@@ -1544,6 +1547,8 @@ Player::~Player()
    m_liveUI = nullptr;
 
    #if defined(ENABLE_XR) && defined(ENABLE_BGFX)
+   if (m_holograms)
+      m_holograms->SaveActiveRoomIfNeeded();
    #if defined(__LIBVPINBALL__)
    if (keepVRHost && m_holograms)
       m_holograms->SetKeepGpuResources(true);

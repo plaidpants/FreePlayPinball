@@ -44,6 +44,11 @@ std::atomic<size_t> HologramRoom::s_drawnTriangles = 0;
 std::atomic<bool> HologramRoom::s_shown = false;
 bool HologramRoom::s_hasPendingTablePlacement = false;
 VRTableGrab::Placement HologramRoom::s_pendingTablePlacement {};
+std::optional<PersistentRoom::Manifest> HologramRoom::s_activeRoom;
+string HologramRoom::s_pendingRoomLoadId;
+std::atomic<bool> HologramRoom::s_roomDirty = false;
+std::atomic<int> HologramRoom::s_pendingActivateIndex = -1;
+string HologramRoom::s_pointedName;
 
 namespace
 {
@@ -214,6 +219,26 @@ size_t HologramRoom::GetCount()
 
 bool HologramRoom::Add(const std::filesystem::path& path)
 {
+   // Enforce room limits if a persistent room is active (or default MR limit)
+   int maxMachines = 6;
+   int softWarningCount = 4;
+   bool isMr = true;
+   {
+      const std::lock_guard lock(s_mutex);
+      if (s_activeRoom.has_value())
+      {
+         maxMachines = s_activeRoom->maxMachines;
+         softWarningCount = s_activeRoom->softWarningCount;
+         isMr = s_activeRoom->IsMixedReality();
+      }
+      const int totalMachines = static_cast<int>(s_instances.size()) + (m_player && !m_player->IsRoomMode() ? 1 : 0);
+      if (totalMachines >= maxMachines)
+      {
+         Notify(std::format("Room limit reached ({} machines max in {})", maxMachines, isMr ? "Mixed Reality" : "this room"), 3500);
+         return false;
+      }
+   }
+
    std::shared_ptr<Model> model;
    {
       const std::lock_guard lock(s_mutex);
@@ -234,43 +259,269 @@ bool HologramRoom::Add(const std::filesystem::path& path)
       model->path = path;
    }
 
-   // On the right of the table, then on its left, then further
-   const PinTable* const table = m_player->m_ptable;
-   const Matrix3D toTracking = m_player->m_vrDevice->GetSpaceToTracking(PartGroupData::SpaceReference::SR_PLAYFIELD);
-   const float centerX = 0.5f * (table->m_left + table->m_right), centerY = 0.5f * (table->m_top + table->m_bottom);
-   const Vertex3Ds center = toTracking.MultiplyVectorNoPerspective({ centerX, centerY, 0.f });
-   const Vertex3Ds right = toTracking.MultiplyVectorNoPerspective({ centerX + 1000.f, centerY, 0.f }) - center;
-   const float length = max(sqrtf(right.x * right.x + right.z * right.z), 0.001f);
-   const std::lock_guard lock(s_mutex);
-   const int rank = static_cast<int>(s_instances.size());
-   const float offset = 0.9f * static_cast<float>(rank / 2 + 1) * (rank % 2 == 0 ? 1.f : -1.f);
-   Instance& instance = s_instances.emplace_back();
-   instance.model = std::move(model);
-   instance.placement.x = -100.f * (center.x * VPUToMeters + right.x / length * offset);
-   instance.placement.y = -100.f * (center.z * VPUToMeters + right.z / length * offset);
-   instance.placement.yaw = RADTOANG(atan2f(-right.z, right.x));
-   instance.placement.height = m_player->m_vrDevice->GetRoomFloorHeight();
-   PLOGI << std::format("Hologram of '{}' added, {} in the room", instance.model->hologram->m_name, s_instances.size());
+   const bool isRoomMode = m_player && m_player->IsRoomMode();
+   float centerX_m = 0.f, centerZ_m = -1.6f;
+   float rightX = 1.f, rightZ = 0.f;
+   if (!isRoomMode && m_player && m_player->m_ptable && m_player->m_vrDevice)
+   {
+      // On the right of the active table, then on its left, then further
+      const PinTable* const table = m_player->m_ptable;
+      const Matrix3D toTracking = m_player->m_vrDevice->GetSpaceToTracking(PartGroupData::SpaceReference::SR_PLAYFIELD);
+      const float centerX = 0.5f * (table->m_left + table->m_right), centerY = 0.5f * (table->m_top + table->m_bottom);
+      const Vertex3Ds center = toTracking.MultiplyVectorNoPerspective({ centerX, centerY, 0.f });
+      const Vertex3Ds right = toTracking.MultiplyVectorNoPerspective({ centerX + 1000.f, centerY, 0.f }) - center;
+      const float length = max(sqrtf(right.x * right.x + right.z * right.z), 0.001f);
+      centerX_m = center.x * VPUToMeters;
+      centerZ_m = center.z * VPUToMeters;
+      rightX = right.x / length;
+      rightZ = right.z / length;
+   }
+
+   int totalAfter = 0;
+   {
+      const std::lock_guard lock(s_mutex);
+      const int rank = static_cast<int>(s_instances.size());
+      const float offset = isRoomMode
+         ? (rank == 0 ? 0.f : 0.9f * static_cast<float>((rank + 1) / 2) * (rank % 2 == 1 ? 1.f : -1.f))
+         : (0.9f * static_cast<float>(rank / 2 + 1) * (rank % 2 == 0 ? 1.f : -1.f));
+      Instance& instance = s_instances.emplace_back();
+      instance.model = std::move(model);
+      instance.placement.x = -100.f * (centerX_m + rightX * offset);
+      instance.placement.y = -100.f * (centerZ_m + rightZ * offset);
+      instance.placement.yaw = RADTOANG(atan2f(-rightZ, rightX));
+      instance.placement.height = m_player && m_player->m_vrDevice ? m_player->m_vrDevice->GetRoomFloorHeight() : 0.f;
+      totalAfter = static_cast<int>(s_instances.size()) + (!isRoomMode ? 1 : 0);
+      PLOGI << std::format("Hologram of '{}' added, {} in the room", instance.model->hologram->m_name, s_instances.size());
+   }
+   s_roomDirty = true;
+   SaveActiveRoom();
+   if (totalAfter > softWarningCount)
+      Notify(std::format("Added ({}/{}) — {} performance may drop above {} machines", totalAfter, maxMachines, isMr ? "Mixed Reality" : "Room", softWarningCount), 4000);
    return true;
 }
 
 void HologramRoom::RemoveLast()
 {
-   const std::lock_guard lock(s_mutex);
-   if (s_instances.empty())
-      return;
-   const std::shared_ptr<Model> model = s_instances.back().model;
-   s_instances.pop_back();
-   if (std::ranges::none_of(s_instances, [&model](const Instance& instance) { return instance.model == model; }))
-      model->Release();
+   {
+      const std::lock_guard lock(s_mutex);
+      if (s_instances.empty())
+         return;
+      const std::shared_ptr<Model> model = s_instances.back().model;
+      s_instances.pop_back();
+      if (std::ranges::none_of(s_instances, [&model](const Instance& instance) { return instance.model == model; }))
+         model->Release();
+   }
+   s_roomDirty = true;
+   SaveActiveRoom();
 }
 
 void HologramRoom::RemoveAll()
 {
+   {
+      const std::lock_guard lock(s_mutex);
+      for (const Instance& instance : s_instances)
+         instance.model->Release();
+      s_instances.clear();
+   }
+   s_roomDirty = true;
+   SaveActiveRoom();
+}
+
+void HologramRoom::RequestPendingRoomLoad(const string& roomId)
+{
    const std::lock_guard lock(s_mutex);
-   for (const Instance& instance : s_instances)
-      instance.model->Release();
-   s_instances.clear();
+   s_pendingRoomLoadId = roomId;
+}
+
+void HologramRoom::ApplyPendingRoomLoad()
+{
+   string roomId;
+   {
+      const std::lock_guard lock(s_mutex);
+      roomId = std::move(s_pendingRoomLoadId);
+      s_pendingRoomLoadId.clear();
+   }
+   if (!roomId.empty())
+      LoadPersistentRoom(roomId);
+}
+
+bool HologramRoom::LoadPersistentRoom(const string& roomId)
+{
+   PersistentRoom::EnsureDefaultRooms();
+   std::optional<PersistentRoom::Manifest> manifest = PersistentRoom::LoadRoom(roomId);
+   if (!manifest.has_value())
+   {
+      PLOGW << "Persistent room '" << roomId << "' not found";
+      return false;
+   }
+
+   const float floorHeight = m_player && m_player->m_vrDevice ? m_player->m_vrDevice->GetRoomFloorHeight() : 0.f;
+   const std::filesystem::path hologramsDir = GetFolder();
+   std::unordered_map<string, std::shared_ptr<Model>> loadedModels;
+   vector<Instance> newInstances;
+   const string activeStem = m_player && !m_player->IsRoomMode() && m_player->m_ptable
+      ? lowerCase(m_player->m_ptable->m_filename.stem().string())
+      : string();
+
+   for (const PersistentRoom::MachineEntry& entry : manifest->machines)
+   {
+      const std::filesystem::path fullPath = hologramsDir / entry.hologramFile;
+      if (!activeStem.empty() && lowerCase(fullPath.stem().string()) == activeStem)
+         continue; // Already standing as the live active table
+
+      std::shared_ptr<Model> model;
+      if (auto it = loadedModels.find(entry.hologramFile); it != loadedModels.end())
+      {
+         model = it->second;
+      }
+      else
+      {
+         std::shared_ptr<Hologram> hologram = Hologram::Load(fullPath);
+         if (!hologram)
+         {
+            PLOGW << "Skipping missing/unreadable hologram in room '" << manifest->name << "': " << fullPath.string();
+            continue;
+         }
+         model = std::make_shared<Model>();
+         model->hologram = std::move(hologram);
+         model->path = fullPath;
+         if (!entry.tablePath.empty())
+         {
+            std::error_code ec;
+            if (std::filesystem::exists(entry.tablePath, ec))
+            {
+               model->tablePath = entry.tablePath;
+               model->tablePathChecked = true;
+            }
+         }
+         loadedModels.emplace(entry.hologramFile, model);
+      }
+
+      Instance inst;
+      inst.model = std::move(model);
+      inst.subRoom = entry.subRoom;
+      inst.placement = entry.placement;
+      inst.placement.height = floorHeight + entry.placement.height;
+      newInstances.push_back(std::move(inst));
+   }
+
+   {
+      const std::lock_guard lock(s_mutex);
+      for (const Instance& old : s_instances)
+         old.model->Release();
+      s_instances = std::move(newInstances);
+      s_activeRoom = *manifest;
+      s_roomDirty = false;
+   }
+
+   // Set VR passthrough according to room type (MR = passthrough on, Arcade = passthrough off)
+   if (m_player && m_player->m_renderer)
+      m_player->m_renderer->m_vrApplyColorKey = manifest->IsMixedReality();
+
+   PLOGI << std::format("Loaded persistent room '{}' ({}, type={}): {} hologram(s)",
+      manifest->name, manifest->id, manifest->IsMixedReality() ? "mr" : "arcade", HologramRoom::GetCount());
+   if (m_player && m_player->m_liveUI)
+   {
+      const size_t count = HologramRoom::GetCount();
+      if (count == 0)
+         Notify(std::format("{} — Open Menu > Holograms to add machines", manifest->name), 5000);
+      else
+         Notify(std::format("{} — {} machine(s). Point & pull Trigger to activate", manifest->name, count), 4000);
+   }
+   return true;
+}
+
+bool HologramRoom::SaveActiveRoom()
+{
+   PersistentRoom::Manifest manifest;
+   const float floorHeight = m_player && m_player->m_vrDevice ? m_player->m_vrDevice->GetRoomFloorHeight() : 0.f;
+   {
+      const std::lock_guard lock(s_mutex);
+      if (!s_activeRoom.has_value())
+      {
+         // Default to MR room if user started from a table and added holograms without explicitly picking a room
+         PersistentRoom::EnsureDefaultRooms();
+         const bool isMr = !m_player || !m_player->m_renderer || m_player->m_renderer->m_vrApplyColorKey;
+         const string defaultId = isMr ? "mr_default"s : "arcade_default"s;
+         s_activeRoom = PersistentRoom::LoadRoom(defaultId).value_or(
+            PersistentRoom::CreateDefaultManifest(defaultId, isMr ? "Mixed Reality Room"s : "Virtual Arcade"s,
+               isMr ? PersistentRoom::RoomType::MixedReality : PersistentRoom::RoomType::VirtualArcade));
+      }
+      manifest = *s_activeRoom;
+      manifest.machines.clear();
+      for (const Instance& instance : s_instances)
+      {
+         if (!instance.model || instance.model->path.empty() || instance.switchingOut)
+            continue;
+         PersistentRoom::MachineEntry entry;
+         entry.hologramFile = instance.model->path.filename().string();
+         entry.tablePath = instance.model->tablePath.string();
+         entry.subRoom = instance.subRoom;
+         entry.placement = instance.placement;
+         entry.placement.height = instance.placement.height - floorHeight;
+         manifest.machines.push_back(std::move(entry));
+      }
+   }
+
+   // Also save the currently active live table (if not in Room mode and its hologram exists)
+   if (m_player && !m_player->IsRoomMode() && m_player->m_ptable && m_player->m_vrDevice && !m_player->m_ptable->m_filename.empty())
+   {
+      const PinTable* const table = m_player->m_ptable;
+      std::filesystem::path activeHolo = GetFolder() / table->m_filename.stem();
+      activeHolo += ".hologram";
+      std::error_code ec;
+      if (std::filesystem::exists(activeHolo, ec))
+      {
+         const VRDevice* const vr = m_player->m_vrDevice;
+         const Matrix3D toTracking = vr->GetSpaceToTracking(PartGroupData::SpaceReference::SR_PLAYFIELD);
+         const float centerX = 0.5f * (table->m_left + table->m_right), centerY = 0.5f * (table->m_top + table->m_bottom);
+         const Vertex3Ds center = toTracking.MultiplyVectorNoPerspective({ centerX, centerY, 0.f });
+         const Vertex3Ds right = toTracking.MultiplyVectorNoPerspective({ centerX + 1000.f, centerY, 0.f }) - center;
+         const float tableZ = vr->IsLockFeetToGround() && vr->IsFloorKnown() ? 0.f : vr->GetSceneOffset().z;
+
+         PersistentRoom::MachineEntry entry;
+         entry.hologramFile = activeHolo.filename().string();
+         entry.tablePath = table->m_filename.string();
+         entry.subRoom = 0;
+         entry.placement.x = -100.f * center.x * VPUToMeters;
+         entry.placement.y = -100.f * center.z * VPUToMeters;
+         entry.placement.yaw = RADTOANG(atan2f(-right.z, right.x));
+         entry.placement.height = tableZ;
+         entry.placement.scale = vr->GetTableScale();
+         manifest.machines.push_back(std::move(entry));
+      }
+   }
+
+   const bool ok = PersistentRoom::SaveRoom(manifest);
+   if (ok)
+   {
+      const std::lock_guard lock(s_mutex);
+      s_activeRoom = manifest;
+      s_roomDirty = false;
+   }
+   return ok;
+}
+
+void HologramRoom::SaveActiveRoomIfNeeded()
+{
+   bool hasRoom = false;
+   {
+      const std::lock_guard lock(s_mutex);
+      hasRoom = s_activeRoom.has_value();
+   }
+   if (hasRoom || s_roomDirty.load())
+      SaveActiveRoom();
+}
+
+void HologramRoom::MarkRoomDirty()
+{
+   s_roomDirty = true;
+}
+
+std::optional<PersistentRoom::Manifest> HologramRoom::GetActiveRoom()
+{
+   const std::lock_guard lock(s_mutex);
+   return s_activeRoom;
 }
 
 std::filesystem::path HologramRoom::FindTablePath(const std::filesystem::path& hologramPath, const std::filesystem::path& currentTablePath)
@@ -363,10 +614,15 @@ bool HologramRoom::SwitchTo(const size_t instanceIndex)
    if (!m_player || !m_player->m_ptable || !m_player->m_vrDevice)
       return false;
 
+   const bool fromRoomMode = m_player->IsRoomMode();
    const PinTable* const table = m_player->m_ptable;
-   const std::filesystem::path currentTablePath = table->m_filename;
-   std::filesystem::path outgoingHologramPath = GetFolder() / currentTablePath.stem();
-   outgoingHologramPath += ".hologram";
+   const std::filesystem::path currentTablePath = fromRoomMode ? std::filesystem::path() : table->m_filename;
+   std::filesystem::path outgoingHologramPath;
+   if (!fromRoomMode && !currentTablePath.empty())
+   {
+      outgoingHologramPath = GetFolder() / currentTablePath.stem();
+      outgoingHologramPath += ".hologram";
+   }
 
    std::shared_ptr<Model> targetModel;
    std::shared_ptr<Model> outgoingModel;
@@ -377,9 +633,12 @@ bool HologramRoom::SwitchTo(const size_t instanceIndex)
          return false;
       targetModel = s_instances[instanceIndex].model;
       targetPlacement = s_instances[instanceIndex].placement;
-      for (const Instance& instance : s_instances)
-         if (instance.model && instance.model->path == outgoingHologramPath)
-            outgoingModel = instance.model;
+      if (!outgoingHologramPath.empty())
+      {
+         for (const Instance& instance : s_instances)
+            if (instance.model && instance.model->path == outgoingHologramPath)
+               outgoingModel = instance.model;
+      }
    }
 
    if (!targetModel)
@@ -397,8 +656,8 @@ bool HologramRoom::SwitchTo(const size_t instanceIndex)
       return false;
    }
 
-   // Load the outgoing table's hologram (if recorded) outside the lock so it can stand where the current table was
-   if (!outgoingModel && std::filesystem::exists(outgoingHologramPath, ec))
+   // Load the outgoing table's hologram (if recorded and not in Room mode) outside the lock
+   if (!fromRoomMode && !outgoingModel && !outgoingHologramPath.empty() && std::filesystem::exists(outgoingHologramPath, ec))
    {
       if (std::shared_ptr<Hologram> hologram = Hologram::Load(outgoingHologramPath); hologram)
       {
@@ -410,20 +669,23 @@ bool HologramRoom::SwitchTo(const size_t instanceIndex)
       }
    }
 
-   // Compute the current active table's pose in hologram coordinates (same floor rule as StartRecording)
    const VRDevice* const vr = m_player->m_vrDevice;
-   const Matrix3D toTracking = vr->GetSpaceToTracking(PartGroupData::SpaceReference::SR_PLAYFIELD);
-   const float centerX = 0.5f * (table->m_left + table->m_right), centerY = 0.5f * (table->m_top + table->m_bottom);
-   const Vertex3Ds center = toTracking.MultiplyVectorNoPerspective({ centerX, centerY, 0.f });
-   const Vertex3Ds right = toTracking.MultiplyVectorNoPerspective({ centerX + 1000.f, centerY, 0.f }) - center;
    const float oldFloor = vr->GetRoomFloorHeight();
-   const float tableZ = vr->IsLockFeetToGround() && vr->IsFloorKnown() ? 0.f : vr->GetSceneOffset().z;
    VRTableGrab::Placement currentPlacement {};
-   currentPlacement.x = -100.f * center.x * VPUToMeters;
-   currentPlacement.y = -100.f * center.z * VPUToMeters;
-   currentPlacement.yaw = RADTOANG(atan2f(-right.z, right.x));
-   currentPlacement.height = oldFloor + tableZ;
-   currentPlacement.scale = vr->GetTableScale();
+   if (!fromRoomMode)
+   {
+      // Compute the current active table's pose in hologram coordinates (same floor rule as StartRecording)
+      const Matrix3D toTracking = vr->GetSpaceToTracking(PartGroupData::SpaceReference::SR_PLAYFIELD);
+      const float centerX = 0.5f * (table->m_left + table->m_right), centerY = 0.5f * (table->m_top + table->m_bottom);
+      const Vertex3Ds center = toTracking.MultiplyVectorNoPerspective({ centerX, centerY, 0.f });
+      const Vertex3Ds right = toTracking.MultiplyVectorNoPerspective({ centerX + 1000.f, centerY, 0.f }) - center;
+      const float tableZ = vr->IsLockFeetToGround() && vr->IsFloorKnown() ? 0.f : vr->GetSceneOffset().z;
+      currentPlacement.x = -100.f * center.x * VPUToMeters;
+      currentPlacement.y = -100.f * center.z * VPUToMeters;
+      currentPlacement.yaw = RADTOANG(atan2f(-right.z, right.x));
+      currentPlacement.height = oldFloor + tableZ;
+      currentPlacement.scale = vr->GetTableScale();
+   }
 
    // Store target height relative to the floor so PlaceAtHologram is independent of floor re-probing
    VRTableGrab::Placement pendingPlacement = targetPlacement;
@@ -438,7 +700,7 @@ bool HologramRoom::SwitchTo(const size_t instanceIndex)
          return false;
       // Keep the target hologram visible during table load; OnTableLoaded() removes it once the live table is ready
       s_instances[instanceIndex].switchingOut = true;
-      if (outgoingModel)
+      if (!fromRoomMode && outgoingModel)
       {
          Instance& outgoingInstance = s_instances.emplace_back();
          outgoingInstance.model = std::move(outgoingModel);
@@ -448,12 +710,79 @@ bool HologramRoom::SwitchTo(const size_t instanceIndex)
       s_hasPendingTablePlacement = true;
    }
 
-   PLOGI << std::format("Switching from '{}' to '{}' ({}) | out=({:.1f},{:.1f},h={:.1f},yaw={:.1f},s={:.2f},minY={:.2f}) tgt=({:.1f},{:.1f},h={:.1f},yaw={:.1f},s={:.2f},minY={:.2f}) floor={:.1f} tableZ={:.1f}",
-      table->m_title, targetModel->hologram ? targetModel->hologram->m_name : targetModel->path.stem().string(), targetModel->tablePath.string(),
+   s_roomDirty = true;
+   PLOGI << std::format("{} '{}' ({}) | out=({:.1f},{:.1f},h={:.1f},yaw={:.1f},s={:.2f},minY={:.2f}) tgt=({:.1f},{:.1f},h={:.1f},yaw={:.1f},s={:.2f},minY={:.2f}) floor={:.1f}",
+      fromRoomMode ? "Activating" : "Switching to",
+      targetModel->hologram ? targetModel->hologram->m_name : targetModel->path.stem().string(), targetModel->tablePath.string(),
       currentPlacement.x, currentPlacement.y, currentPlacement.height, currentPlacement.yaw, currentPlacement.scale, outMinY,
       targetPlacement.x, targetPlacement.y, targetPlacement.height, targetPlacement.yaw, targetPlacement.scale, tgtMinY,
-      oldFloor, vr->GetSceneOffset().z);
+      oldFloor);
    VPinballLib::VPinballLib::Instance().RequestTableSwitch(targetModel->tablePath);
+   m_player->SetCloseState(Player::CS_SWITCH_TABLE);
+   return true;
+#endif
+}
+
+bool HologramRoom::DeactivateActiveTable()
+{
+#ifndef __LIBVPINBALL__
+   return false;
+#else
+   if (!m_player || !m_player->m_ptable || !m_player->m_vrDevice || m_player->IsRoomMode())
+      return false;
+
+   const PinTable* const table = m_player->m_ptable;
+   const std::filesystem::path currentTablePath = table->m_filename;
+   std::filesystem::path outgoingHologramPath = GetFolder() / currentTablePath.stem();
+   outgoingHologramPath += ".hologram";
+
+   std::shared_ptr<Model> outgoingModel;
+   {
+      const std::lock_guard lock(s_mutex);
+      for (const Instance& instance : s_instances)
+         if (instance.model && instance.model->path == outgoingHologramPath)
+            outgoingModel = instance.model;
+   }
+
+   std::error_code ec;
+   if (!outgoingModel && std::filesystem::exists(outgoingHologramPath, ec))
+   {
+      if (std::shared_ptr<Hologram> hologram = Hologram::Load(outgoingHologramPath); hologram)
+      {
+         outgoingModel = std::make_shared<Model>();
+         outgoingModel->hologram = std::move(hologram);
+         outgoingModel->path = outgoingHologramPath;
+         outgoingModel->tablePath = currentTablePath;
+         outgoingModel->tablePathChecked = true;
+      }
+   }
+
+   if (outgoingModel)
+   {
+      const VRDevice* const vr = m_player->m_vrDevice;
+      const Matrix3D toTracking = vr->GetSpaceToTracking(PartGroupData::SpaceReference::SR_PLAYFIELD);
+      const float centerX = 0.5f * (table->m_left + table->m_right), centerY = 0.5f * (table->m_top + table->m_bottom);
+      const Vertex3Ds center = toTracking.MultiplyVectorNoPerspective({ centerX, centerY, 0.f });
+      const Vertex3Ds right = toTracking.MultiplyVectorNoPerspective({ centerX + 1000.f, centerY, 0.f }) - center;
+      const float oldFloor = vr->GetRoomFloorHeight();
+      const float tableZ = vr->IsLockFeetToGround() && vr->IsFloorKnown() ? 0.f : vr->GetSceneOffset().z;
+
+      VRTableGrab::Placement currentPlacement {};
+      currentPlacement.x = -100.f * center.x * VPUToMeters;
+      currentPlacement.y = -100.f * center.z * VPUToMeters;
+      currentPlacement.yaw = RADTOANG(atan2f(-right.z, right.x));
+      currentPlacement.height = oldFloor + tableZ;
+      currentPlacement.scale = vr->GetTableScale();
+
+      const std::lock_guard lock(s_mutex);
+      Instance& outgoingInstance = s_instances.emplace_back();
+      outgoingInstance.model = std::move(outgoingModel);
+      outgoingInstance.placement = currentPlacement;
+   }
+
+   s_roomDirty = true;
+   PLOGI << "Deactivating active table '" << table->m_title << "' cleanly (saving high scores) and returning to Room mode";
+   VPinballLib::VPinballLib::Instance().RequestDeactivateToRoom();
    m_player->SetCloseState(Player::CS_SWITCH_TABLE);
    return true;
 #endif
@@ -481,6 +810,7 @@ void HologramRoom::PlaceAllOnFloor(const float floorHeight)
    const std::lock_guard lock(s_mutex);
    for (Instance& instance : s_instances)
       instance.placement.height = floorHeight;
+   s_roomDirty = true;
 }
 
 bool HologramRoom::ConsumePendingTablePlacement(VRTableGrab::Placement& placement)
@@ -634,7 +964,11 @@ void HologramRoom::Render(Renderer* const renderer)
       }
       // From the place where it is the most detailed: the middle of the playfield
       const Vertex3Ds center = renderer->GetMVP().GetModelView(0).MultiplyVectorNoPerspective({ 0.f, 1.f, 0.f });
-      const float distance = sqrtf(center.x * center.x + center.y * center.y + center.z * center.z) * VPUToMeters / instance.placement.scale;
+      const float physicalDistance = sqrtf(center.x * center.x + center.y * center.y + center.z * center.z) * VPUToMeters;
+      // Miniature tables inspected up close should stay high detail instead of dropping LOD due to dividing by a small scale.
+      // Use physical distance when close (< 1.2m), smoothly blending to a mild scale factor only at longer distances.
+      const float scaleFactor = std::lerp(1.f, max(instance.placement.scale, 0.65f), clamp((physicalDistance - 1.2f) / 1.5f, 0.f, 1.f));
+      const float distance = physicalDistance / scaleFactor;
       visible.push_back({ &instance, distance, RADTOANG(atan2f(sqrtf(center.x * center.x + center.y * center.y), -center.z)) });
    }
 
@@ -743,19 +1077,31 @@ void HologramRoom::Render(Renderer* const renderer)
    renderer->SetSpaceReference(PartGroupData::SpaceReference::SR_PLAYFIELD, true);
 }
 
-void HologramRoom::UpdateGrab(const bool enabled, VRTableGrab::Hand hands[2], const Matrix3D& playfieldToTracking, const float tableWidth, const float tableTop, const float tableBottom, const bool hasFloor, const float floor)
+void HologramRoom::UpdateGrab(const bool grabEnabled, const bool allowPointActivate, const bool hasActiveTable, VRTableGrab::Hand hands[2], const bool triggerHeld[2],
+   const Matrix3D& playfieldToTracking, const float tableWidth, const float tableTop, const float tableBottom, const bool hasFloor, const float floor)
 {
    static Instance* held[2] = {}; // For each hand. Only compared, as the list may change
    static bool wasHolding[2] = {};
+   static bool wasTriggerHeld[2] = {};
+   static bool anyMovedDuringGrab = false;
 
    const std::unique_lock lock(s_mutex);
    for (Instance& instance : s_instances)
       instance.pointed = false;
-   if (s_instances.empty() || !enabled)
+   s_pointedName.clear();
+
+   if (s_instances.empty() || (!grabEnabled && !allowPointActivate))
    {
       held[0] = held[1] = nullptr;
       wasHolding[0] = hands[0].holding;
       wasHolding[1] = hands[1].holding;
+      wasTriggerHeld[0] = triggerHeld[0];
+      wasTriggerHeld[1] = triggerHeld[1];
+      if (anyMovedDuringGrab)
+      {
+         anyMovedDuringGrab = false;
+         s_roomDirty = true;
+      }
       const VRTableGrab::Hand released[2];
       for (Instance& instance : s_instances)
          instance.grab.Update(released, {}, instance.placement);
@@ -781,10 +1127,11 @@ void HologramRoom::UpdateGrab(const bool enabled, VRTableGrab::Hand hands[2], co
       }
       return enter <= leave ? enter : FLT_MAX;
    };
-   const Matrix3D toPlayfield = Matrix3D::MatrixInverse(playfieldToTracking);
+   const Matrix3D toPlayfield = hasActiveTable ? Matrix3D::MatrixInverse(playfieldToTracking) : Matrix3D::MatrixIdentity();
    for (int hand = 0; hand < 2; hand++)
    {
       Instance* pointed = nullptr;
+      int pointedIndex = -1;
       const float* const q = hands[hand].orientation;
       float dx = -2.f * (q[0] * q[2] + q[3] * q[1]), dz = 2.f * (q[0] * q[0] + q[1] * q[1]) - 1.f; // Forward
       const float length = sqrtf(dx * dx + dz * dz);
@@ -793,12 +1140,19 @@ void HologramRoom::UpdateGrab(const bool enabled, VRTableGrab::Hand hands[2], co
       {
          dx /= length;
          dz /= length;
-         // The real table, its position being the one of its playfield
-         const Vertex3Ds from = toPlayfield.MultiplyVectorNoPerspective({ p.x / VPUToMeters, playfieldToTracking._42, p.z / VPUToMeters });
-         const Vertex3Ds to = toPlayfield.MultiplyVectorNoPerspective({ (p.x + dx) / VPUToMeters, playfieldToTracking._42, (p.z + dz) / VPUToMeters });
-         float best = getDistance(from.x, from.y, to.x - from.x, to.y - from.y, -60.f, tableWidth + 60.f, tableTop - 200.f, tableBottom + 100.f);
-         for (Instance& instance : s_instances)
+         float best = FLT_MAX;
+         if (hasActiveTable)
          {
+            // The real table, its position being the one of its playfield
+            const Vertex3Ds from = toPlayfield.MultiplyVectorNoPerspective({ p.x / VPUToMeters, playfieldToTracking._42, p.z / VPUToMeters });
+            const Vertex3Ds to = toPlayfield.MultiplyVectorNoPerspective({ (p.x + dx) / VPUToMeters, playfieldToTracking._42, (p.z + dz) / VPUToMeters });
+            best = getDistance(from.x, from.y, to.x - from.x, to.y - from.y, -60.f, tableWidth + 60.f, tableTop - 200.f, tableBottom + 100.f);
+         }
+         for (size_t i = 0; i < s_instances.size(); i++)
+         {
+            Instance& instance = s_instances[i];
+            if (instance.switchingOut)
+               continue;
             const VRTableGrab::Placement& placement = instance.placement;
             const Hologram& hologram = *instance.model->hologram;
             const float yaw = ANGTORAD(placement.yaw), c = cosf(yaw) / placement.scale, s = sinf(yaw) / placement.scale;
@@ -808,31 +1162,68 @@ void HologramRoom::UpdateGrab(const bool enabled, VRTableGrab::Hand hands[2], co
             {
                best = distance;
                pointed = &instance;
+               pointedIndex = static_cast<int>(i);
             }
          }
       }
-      if (hands[hand].holding && !wasHolding[hand])
-         held[hand] = pointed;
-      else if (!hands[hand].holding)
+      if (grabEnabled)
+      {
+         if (hands[hand].holding && !wasHolding[hand])
+            held[hand] = pointed;
+         else if (!hands[hand].holding)
+            held[hand] = nullptr;
+      }
+      else
+      {
          held[hand] = nullptr;
+      }
       wasHolding[hand] = hands[hand].holding;
+
       if (pointed && !hands[hand].holding)
+      {
          pointed->pointed = true;
+         if (allowPointActivate && pointed->model && pointed->model->hologram)
+         {
+            if (s_pointedName.empty())
+               s_pointedName = pointed->model->hologram->m_name;
+            if (triggerHeld[hand] && !wasTriggerHeld[hand] && pointedIndex >= 0)
+               s_pendingActivateIndex = pointedIndex;
+         }
+      }
+      wasTriggerHeld[hand] = triggerHeld[hand];
    }
 
-   for (Instance& instance : s_instances)
+   bool holdingAny = false;
+   if (grabEnabled)
    {
-      VRTableGrab::Hand own[2] = { hands[0], hands[1] };
+      for (Instance& instance : s_instances)
+      {
+         VRTableGrab::Hand own[2] = { hands[0], hands[1] };
+         for (int hand = 0; hand < 2; hand++)
+            own[hand].holding = hands[hand].holding && held[hand] == &instance;
+         VRTableGrab::Table geometry;
+         geometry.hasFloor = hasFloor;
+         geometry.floor = floor;
+         if (instance.grab.Update(own, geometry, instance.placement))
+            anyMovedDuringGrab = true;
+         holdingAny |= instance.grab.IsHolding();
+      }
       for (int hand = 0; hand < 2; hand++)
-         own[hand].holding = hands[hand].holding && held[hand] == &instance;
-      VRTableGrab::Table geometry;
-      geometry.hasFloor = hasFloor;
-      geometry.floor = floor;
-      instance.grab.Update(own, geometry, instance.placement);
+         if (held[hand] != nullptr)
+            hands[hand].holding = false; // Not for the table
    }
-   for (int hand = 0; hand < 2; hand++)
-      if (held[hand] != nullptr)
-         hands[hand].holding = false; // Not for the table
+   else
+   {
+      const VRTableGrab::Hand released[2];
+      for (Instance& instance : s_instances)
+         instance.grab.Update(released, {}, instance.placement);
+   }
+
+   if (!holdingAny && anyMovedDuringGrab)
+   {
+      anyMovedDuringGrab = false;
+      s_roomDirty = true;
+   }
 }
 
 
@@ -1257,6 +1648,44 @@ void HologramRoom::Sample()
 
 void HologramRoom::Update()
 {
+   // Handle point-and-trigger activation requested from the render thread
+   if (const int pendingActivate = s_pendingActivateIndex.exchange(-1); pendingActivate >= 0)
+   {
+      if (m_state == State::Idle && (!m_player->m_liveUI || !m_player->m_liveUI->IsOpened()))
+         SwitchTo(static_cast<size_t>(pendingActivate));
+   }
+
+   // Auto-save persistent room when dirty (e.g. after moving/scaling holograms or placing on floor)
+   if (s_roomDirty.load() && m_state == State::Idle)
+   {
+      bool hasActiveRoom = false;
+      {
+         const std::lock_guard lock(s_mutex);
+         hasActiveRoom = s_activeRoom.has_value();
+      }
+      if (hasActiveRoom)
+         SaveActiveRoom();
+      else
+         s_roomDirty = false;
+   }
+
+   // Show a subtle hint when pointing at a hologram in browse mode
+   if (m_state == State::Idle && m_player && m_player->m_liveUI && !m_player->m_liveUI->IsOpened())
+   {
+      string pointed;
+      {
+         const std::lock_guard lock(s_mutex);
+         pointed = s_pointedName;
+      }
+      if (pointed != m_lastPointedHint)
+      {
+         m_lastPointedHint = pointed;
+         if (!pointed.empty())
+            m_pointHintNotification = m_player->m_liveUI->PushNotification(
+               std::format("{} — Pull Trigger to activate", pointed), 1800, m_pointHintNotification);
+      }
+   }
+
    constexpr uint64_t samplePeriod = static_cast<uint64_t>(1000000.f / Hologram::SampleRate);
    constexpr size_t sampleCount = static_cast<size_t>(RecordingLength * Hologram::SampleRate);
    const uint32_t now = msec();

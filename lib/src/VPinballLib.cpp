@@ -5,6 +5,8 @@
 
 #include "core/extern.h"
 #include "core/AppCommands.h"
+#include "core/HologramRoom.h"
+#include "core/PersistentRoom.h"
 #include "core/TableDB.h"
 #include "core/VPApp.h"
 #include "core/VPXPluginAPIImpl.h"
@@ -157,7 +159,27 @@ void VPinballLib::AppIterate()
       m_pTable->Release();
       m_pTable = nullptr;
 
-      if (switchingTable && !m_pendingTableSwitch.empty()) {
+      if (switchingTable && m_pendingRoomSwitch) {
+         m_pendingRoomSwitch = false;
+         m_pendingTableSwitch.clear();
+         PLOGI.printf("Deactivating table and returning to Room mode");
+         CComObject<PinTable>::CreateInstance(&m_pTable);
+         m_pTable->AddRef();
+         m_pTable->m_title = "Room"s;
+         new Player(m_pTable, Player::PlayMode::Room);
+         if (g_pplayer)
+            g_pplayer->GameLoop();
+         else {
+            PLOGE.printf("Failed to create Player for Room mode");
+            m_pTable->Release();
+            m_pTable = nullptr;
+            #if defined(ENABLE_XR) && defined(ENABLE_BGFX)
+            DestroyPersistentVRHost();
+            #endif
+            SendEvent(VPINBALL_EVENT_PLAYER_CLOSED, nullptr);
+         }
+      }
+      else if (switchingTable && !m_pendingTableSwitch.empty()) {
          const std::filesystem::path nextTable = std::move(m_pendingTableSwitch);
          m_pendingTableSwitch.clear();
          PLOGI.printf("Switching to table: %s", nextTable.string().c_str());
@@ -191,6 +213,7 @@ void VPinballLib::AppQuit()
    // The app was closed by the system while playing, for example from the menu of the headset: close the table as usual, otherwise the scores and
    // settings saved by its machine would be lost, and the headset session would prevent the menu from starting again
    m_pendingTableSwitch.clear();
+   m_pendingRoomSwitch = false;
    if (!m_gameLoop || !g_pplayer)
    {
       #if defined(ENABLE_XR) && defined(ENABLE_BGFX)
@@ -524,7 +547,55 @@ VPINBALL_STATUS VPinballLib::LoadTable(const string& tablePath)
       return VPINBALL_STATUS_FAILURE;
    }
 
+   m_nextPlayIsRoom = false;
    return VPINBALL_STATUS_SUCCESS;
+}
+
+VPINBALL_STATUS VPinballLib::LoadRoom(const string& roomId)
+{
+   if (m_pTable) {
+      m_pTable->Release();
+      m_pTable = nullptr;
+   }
+
+   if (g_app->m_settings.GetGlobal_ResetLogOnPlay())
+      Logger::Truncate();
+
+   PersistentRoom::EnsureDefaultRooms();
+   std::optional<PersistentRoom::Manifest> room = PersistentRoom::LoadRoom(roomId);
+   if (!room.has_value()) {
+      const vector<PersistentRoom::Manifest> rooms = PersistentRoom::ListRooms();
+      if (!rooms.empty())
+         room = rooms.front();
+   }
+   if (!room.has_value())
+      return VPINBALL_STATUS_FAILURE;
+
+   CComObject<PinTable>::CreateInstance(&m_pTable);
+   m_pTable->AddRef();
+   m_pTable->m_title = room->name;
+   m_nextPlayIsRoom = true;
+   #if defined(ENABLE_XR) && defined(ENABLE_BGFX)
+   HologramRoom::RequestPendingRoomLoad(room->id);
+   #endif
+   PLOGI << "Prepared persistent room '" << room->name << "' (" << room->id << ") for Room-Only mode";
+   return VPINBALL_STATUS_SUCCESS;
+}
+
+string VPinballLib::ListRoomsJson()
+{
+   const vector<PersistentRoom::Manifest> rooms = PersistentRoom::ListRooms();
+   nlohmann::json arr = nlohmann::json::array();
+   for (const PersistentRoom::Manifest& r : rooms) {
+      arr.push_back({
+         { "id", r.id },
+         { "name", r.name },
+         { "type", r.IsVirtualArcade() ? "arcade" : "mr" },
+         { "machineCount", r.machines.size() },
+         { "maxMachines", r.maxMachines }
+      });
+   }
+   return arr.dump();
 }
 
 VPINBALL_STATUS VPinballLib::ExtractTableScript(const string& tablePath)
@@ -556,7 +627,9 @@ VPINBALL_STATUS VPinballLib::Play()
 
    return SDL_RunOnMainThread([](void*) {
       auto& lib = VPinballLib::Instance();
-      new Player(lib.m_pTable, Player::PlayMode::Play);
+      const Player::PlayMode mode = lib.m_nextPlayIsRoom ? Player::PlayMode::Room : Player::PlayMode::Play;
+      lib.m_nextPlayIsRoom = false;
+      new Player(lib.m_pTable, mode);
       if (g_pplayer)
          g_pplayer->GameLoop();
    }, nullptr, true) ? VPINBALL_STATUS_SUCCESS : VPINBALL_STATUS_FAILURE;
@@ -574,7 +647,14 @@ VPINBALL_STATUS VPinballLib::Stop()
 
 void VPinballLib::RequestTableSwitch(const std::filesystem::path& tablePath)
 {
+   m_pendingRoomSwitch = false;
    m_pendingTableSwitch = tablePath;
+}
+
+void VPinballLib::RequestDeactivateToRoom()
+{
+   m_pendingTableSwitch.clear();
+   m_pendingRoomSwitch = true;
 }
 
 #if defined(ENABLE_XR) && defined(ENABLE_BGFX)
