@@ -1055,6 +1055,7 @@ void VRDevice::ReleaseSession()
    }
 
    // Destroy the swapchian render targets, and color/depth image views
+   m_lastProjectionViews.clear();
    m_swapchainRenderTargets.clear();
    #ifdef XR_USE_GRAPHICS_API_VULKAN
    if (m_environmentDepth)
@@ -1807,6 +1808,9 @@ void VRDevice::RenderFrame(RenderDevice* rd, const std::function<void(RenderTarg
          }
 
          renderLayerInfo.layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader*>(&renderLayerInfo.layerProjection));
+         m_lastProjectionViews = renderLayerInfo.layerProjectionViews;
+         for (auto& view : m_lastProjectionViews)
+            view.next = nullptr;
       }
    }
 
@@ -1844,12 +1848,24 @@ void VRDevice::RenderStandbyFrame()
 
    std::vector<XrCompositionLayerBaseHeader*> layers;
    XrCompositionLayerPassthroughFB layerPassthrough { XR_TYPE_COMPOSITION_LAYER_PASSTHROUGH_FB };
-   if (frameState.shouldRender && m_passthroughEnabled && m_passthroughLayer != XR_NULL_HANDLE)
+   XrCompositionLayerProjection layerProjection { XR_TYPE_COMPOSITION_LAYER_PROJECTION };
+   if (frameState.shouldRender)
    {
-      layerPassthrough.layerHandle = m_passthroughLayer;
-      layerPassthrough.flags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
-      layerPassthrough.space = XR_NULL_HANDLE;
-      layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader*>(&layerPassthrough));
+      if (m_passthroughEnabled && m_passthroughLayer != XR_NULL_HANDLE)
+      {
+         layerPassthrough.layerHandle = m_passthroughLayer;
+         layerPassthrough.flags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+         layerPassthrough.space = XR_NULL_HANDLE;
+         layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader*>(&layerPassthrough));
+      }
+      if (!m_lastProjectionViews.empty())
+      {
+         layerProjection.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT | XR_COMPOSITION_LAYER_CORRECT_CHROMATIC_ABERRATION_BIT;
+         layerProjection.space = m_referenceSpace;
+         layerProjection.viewCount = static_cast<uint32_t>(m_lastProjectionViews.size());
+         layerProjection.views = m_lastProjectionViews.data();
+         layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader*>(&layerProjection));
+      }
    }
 
    XrFrameEndInfo frameEndInfo { XR_TYPE_FRAME_END_INFO };

@@ -476,5 +476,6 @@ private:
 
    XRInputHandler* m_xrInputHandler = nullptr;
    std::unique_ptr<InputManager::InputHandler> m_detachedInputHandler;
+   std::vector<XrCompositionLayerProjectionView> m_lastProjectionViews;
 #endif
 };

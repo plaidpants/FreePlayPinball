@@ -3489,7 +3489,12 @@ bool Renderer::RenderHologramsForLoading()
    m_renderDevice->m_FBShader->SetVector(ShaderUniform::exposure_wcg, m_exposure, 1.f, 350.f / 10000.f, 2.f);
    m_renderDevice->m_FBShader->SetVector(ShaderUniform::bloom_dither_colorgrade, useBloom ? 1.f : 0.f, 1.f, 0.f, m_maxLight < 0.995f ? 2.f * powf(m_maxLight, 2.2f) : 0.f);
    m_renderDevice->m_FBShader->SetVector(ShaderUniform::w_h_height, 1.f / static_cast<float>(renderedRT->GetWidth()), 1.f / static_cast<float>(renderedRT->GetHeight()), 0.f, 0.f);
-   m_renderDevice->m_FBShader->SetTechnique(ShaderTechnique::fb_agxtonemap_no_filter);
+   const ShaderTechnique tonemapTechnique = m_toneMapper == TM_REINHARD ? ShaderTechnique::fb_rhtonemap_no_filter
+      : m_toneMapper == TM_FILMIC                                       ? ShaderTechnique::fb_fmtonemap_no_filter
+      : m_toneMapper == TM_NEUTRAL                                      ? ShaderTechnique::fb_nttonemap_no_filter
+      : m_toneMapper == TM_AGX                                          ? ShaderTechnique::fb_agxtonemap_no_filter
+                                                                        : ShaderTechnique::fb_agxptonemap_no_filter;
+   m_renderDevice->m_FBShader->SetTechnique(tonemapTechnique);
    m_renderDevice->DrawFullscreenTexturedQuad(m_renderDevice->m_FBShader);
 
    if (m_vrApplyColorKey)
