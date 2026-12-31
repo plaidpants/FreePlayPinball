@@ -3449,6 +3449,10 @@ bool Renderer::RenderHologramsForLoading()
    if (m_stereo3D != STEREO_VR || !g_pplayer->m_holograms || HologramRoom::GetCount() == 0)
       return false;
 
+   RenderTarget* const output = m_renderDevice->GetOutputBackBuffer();
+   if (output == nullptr)
+      return false;
+
    SetupShaders();
    m_renderDevice->SetRenderTarget("Loading Holograms"s, GetMSAABackBufferTexture());
    m_renderDevice->Clear(clearType::TARGET | clearType::ZBUFFER, 0x00000000);
@@ -3460,17 +3464,36 @@ bool Renderer::RenderHologramsForLoading()
       m_renderDevice->BlitRenderTarget(GetMSAABackBufferTexture(), GetBackBufferTexture(), true, true);
    }
 
-   RenderTarget* renderedRT = GetBackBufferTexture();
+   RenderTarget* const renderedRT = GetBackBufferTexture();
    UpdateBloom(renderedRT);
    m_renderDevice->m_outputArea = {};
-   RenderTarget* const output = m_renderDevice->GetOutputBackBuffer();
-   if (m_vrApplyColorKey)
+
+   RenderTarget* const tonemapRT = m_vrApplyColorKey ? GetPostProcessRenderTarget1() : output;
+   m_renderDevice->SetRenderTarget("Loading Tonemap"s, tonemapRT, false);
+   m_renderDevice->ResetRenderState();
+   m_renderDevice->SetRenderState(RenderState::ALPHABLENDENABLE, RenderState::RS_FALSE);
+   m_renderDevice->SetRenderState(RenderState::CULLMODE, RenderState::CULL_NONE);
+   m_renderDevice->SetRenderState(RenderState::ZWRITEENABLE, RenderState::RS_FALSE);
+   m_renderDevice->SetRenderState(RenderState::ZENABLE, RenderState::RS_FALSE);
+   m_renderDevice->AddRenderTargetDependency(renderedRT);
+   m_renderDevice->m_FBShader->SetTexture(ShaderUniform::tex_fb_unfiltered, renderedRT->GetColorSampler());
+   m_renderDevice->m_FBShader->SetTexture(ShaderUniform::tex_fb_filtered, renderedRT->GetColorSampler());
+   m_renderDevice->AddRenderTargetDependency(renderedRT, true);
+   m_renderDevice->m_FBShader->SetTexture(ShaderUniform::tex_depth, renderedRT->GetDepthSampler());
+   const bool useBloom = IsBloomEnabled() && GetBlurredBloomTexture() != nullptr;
+   if (useBloom)
    {
-      renderedRT = ApplyTonemapping(renderedRT, GetPostProcessRenderTarget1(), ShaderTechnique::COUNT);
-      ApplyStereo(renderedRT, output);
+      m_renderDevice->AddRenderTargetDependency(GetBlurredBloomTexture());
+      m_renderDevice->m_FBShader->SetTexture(ShaderUniform::tex_bloom, GetBlurredBloomTexture()->GetColorSampler());
    }
-   else
-      ApplyTonemapping(renderedRT, output, ShaderTechnique::COUNT);
+   m_renderDevice->m_FBShader->SetVector(ShaderUniform::exposure_wcg, m_exposure, 1.f, 350.f / 10000.f, 2.f);
+   m_renderDevice->m_FBShader->SetVector(ShaderUniform::bloom_dither_colorgrade, useBloom ? 1.f : 0.f, 1.f, 0.f, m_maxLight < 0.995f ? 2.f * powf(m_maxLight, 2.2f) : 0.f);
+   m_renderDevice->m_FBShader->SetVector(ShaderUniform::w_h_height, 1.f / static_cast<float>(renderedRT->GetWidth()), 1.f / static_cast<float>(renderedRT->GetHeight()), 0.f, 0.f);
+   m_renderDevice->m_FBShader->SetTechnique(ShaderTechnique::fb_agxtonemap_no_filter);
+   m_renderDevice->DrawFullscreenTexturedQuad(m_renderDevice->m_FBShader);
+
+   if (m_vrApplyColorKey)
+      ApplyStereo(tonemapRT, output);
    return true;
 }
 #endif
