@@ -11,6 +11,8 @@
 #include "WebServer.h"
 #include "core/vpversion.h"
 
+namespace VPX { class Window; }
+
 namespace VPinballLib {
 
 using std::string;
@@ -69,6 +71,11 @@ public:
    VPINBALL_STATUS Play();
    VPINBALL_STATUS Stop();
    void RequestTableSwitch(const std::filesystem::path& tablePath);
+#if defined(ENABLE_XR) && defined(ENABLE_BGFX)
+   void SavePersistentVRHost(class VRDevice* vrDevice, VPX::Window* playfieldWnd, class RenderDevice* renderDevice);
+   bool TakePersistentVRHost(class VRDevice*& vrDevice, VPX::Window*& playfieldWnd, class RenderDevice*& renderDevice);
+   void DestroyPersistentVRHost();
+#endif
    void SetGameLoop(std::function<void()> gameLoop) { m_gameLoop = gameLoop; }
 
    static void SetupStaticPlugins(MsgPI::MsgPluginManager& manager);
@@ -93,6 +100,11 @@ private:
    std::mutex m_eventMutex;
    bool m_captureInProgress = false;
    std::filesystem::path m_pendingTableSwitch;
+#if defined(ENABLE_XR) && defined(ENABLE_BGFX)
+   class VRDevice* m_persistentVRDevice = nullptr;
+   VPX::Window* m_persistentPlayfieldWnd = nullptr;
+   class RenderDevice* m_persistentRenderDevice = nullptr;
+#endif
    CComObject<PinTable>* m_pTable = nullptr;
 };
 

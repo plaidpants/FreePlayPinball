@@ -54,6 +54,9 @@ public:
    };
    vector<SwitchTarget> GetSwitchTargets() const;
    bool SwitchTo(size_t instanceIndex);
+   void OnTableLoaded(); // Removes the target hologram once the live table finished loading
+   void SetKeepGpuResources(bool keep) { m_keepGpuResources = keep; }
+   static void PlaceAllOnFloor(float floorHeight);
    static bool ConsumePendingTablePlacement(VRTableGrab::Placement& placement);
 
    void Update(); // Called for each frame by the logic thread
@@ -85,8 +88,10 @@ private:
       VRTableGrab::Placement placement; // The offset is the opposite of the horizontal position, see VRTableGrab
       VRTableGrab grab;
       bool pointed = false;
+      bool switchingOut = false; // Kept visible during loading, then removed when the live table starts
       Hologram::Detail detail = Hologram::Far;
    };
+   bool m_keepGpuResources = false;
    static std::filesystem::path FindTablePath(const std::filesystem::path& hologramPath, const std::filesystem::path& currentTablePath);
    static vector<Instance> s_instances;
    static std::mutex s_mutex; // Of the list and of the placements

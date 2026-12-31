@@ -541,7 +541,8 @@ void RenderDevice::RenderThread(RenderDevice* rd, bgfx::Init init)
    if (g_pplayer->IsVR())
    {
 #ifdef ENABLE_XR
-      g_pplayer->m_vrDevice->CreateSession();
+      rd->m_vrDevice = g_pplayer->m_vrDevice;
+      rd->m_vrDevice->CreateSession();
       rd->m_framePending = true; // Delay first frame preparation
 #endif
    }
@@ -561,7 +562,7 @@ void RenderDevice::RenderThread(RenderDevice* rd, bgfx::Init init)
 #endif
 
 #ifdef ENABLE_XR
-   if (g_pplayer->m_vrDevice)
+   if (rd->m_vrDevice)
       rd->BGFXOpenXRRenderLoop(init);
    else
 #endif
@@ -578,6 +579,40 @@ void RenderDevice::RenderThread(RenderDevice* rd, bgfx::Init init)
 }
 
 #ifdef ENABLE_XR
+void RenderDevice::EnterVRStandby()
+{
+   if (!m_vrDevice || !m_renderDeviceAlive || m_vrStandby)
+      return;
+   m_vrStandbyNeedAck = true;
+   m_vrStandby = true;
+   m_frameReadySem.release();
+   m_vrStandbyAck.acquire();
+}
+
+void RenderDevice::ExitVRStandby()
+{
+   if (!m_vrDevice || !m_vrStandby)
+      return;
+   m_framePending = true;
+   m_vrStandby = false;
+}
+
+void RenderDevice::ResetForTableSwitch()
+{
+   if (m_renderFrame)
+      m_renderFrame->Discard();
+   {
+      std::lock_guard lock(m_pendingTextureUploadsMutex);
+      m_pendingTextureUploads.clear();
+   }
+   m_outputArea = {};
+   m_hologramLamps = nullptr;
+   m_hologramEnvironment = nullptr;
+   m_hologramRadiance = nullptr;
+   m_hologramPass = 0;
+   ResetRenderState();
+}
+
 void RenderDevice::BGFXOpenXRRenderLoop(const bgfx::Init& init)
 {
    // OpenXR renderloop, synchronized on headset (using xrWaitFrame), with game logic preparing frames when headset request them
@@ -585,11 +620,20 @@ void RenderDevice::BGFXOpenXRRenderLoop(const bgfx::Init& init)
    m_frameIndex = 0;
    while (m_renderDeviceAlive)
    {
+      if (m_vrStandby)
+      {
+         if (m_vrStandbyNeedAck.exchange(false))
+            m_vrStandbyAck.release();
+         m_vrDevice->PollEvents();
+         m_vrDevice->RenderStandbyFrame();
+         continue;
+      }
+
       // Process OpenXR events (headset status, ...)
-      g_pplayer->m_vrDevice->PollEvents();
+      m_vrDevice->PollEvents();
 
       // Let OpenXR throttle rendering, preparing frame on demand when view positions are acquired and predicted display time is defined
-      g_pplayer->m_vrDevice->RenderFrame(this,
+      m_vrDevice->RenderFrame(this,
          [this](RenderTarget* vrRenderTarget)
          {
             // FIXME No VR target, we should still render to the preview window
@@ -605,6 +649,11 @@ void RenderDevice::BGFXOpenXRRenderLoop(const bgfx::Init& init)
             m_frameReadySem.acquire();
             Jitter::RenderMark(Jitter::Render::GameWait);
             m_outputWnd[0]->SetBackBuffer(nullptr, false); // as the vrRenderTarget is not valid outside of this scope
+            if (!m_renderDeviceAlive || m_vrStandby)
+            {
+               m_framePending = true;
+               return;
+            }
             g_pplayer->m_renderProfiler->ExitProfileSection();
             END_SPAN(tagSpanFF)
             if (!m_framePending)
@@ -621,7 +670,7 @@ void RenderDevice::BGFXOpenXRRenderLoop(const bgfx::Init& init)
                g_pplayer->m_renderProfiler->NewFrame(g_pplayer->m_time_msec);
                g_pplayer->m_renderProfiler->EnterProfileSection(FrameProfiler::PROFILE_RENDER_SUBMIT);
                SubmitRenderFrame();
-               g_pplayer->m_vrDevice->UpdateVisibilityMask(this);
+               m_vrDevice->UpdateVisibilityMask(this);
                g_pplayer->m_renderProfiler->ExitProfileSection();
                Jitter::RenderMark(Jitter::Render::Submit);
                END_SPAN(tagSpan)
@@ -667,7 +716,7 @@ void RenderDevice::BGFXOpenXRRenderLoop(const bgfx::Init& init)
          });
    }
    Jitter::Stop();
-   g_pplayer->m_vrDevice->ReleaseSession();
+   m_vrDevice->ReleaseSession();
    if (bgfx::isValid(m_vrScreenshotTex))
    {
       bgfx::destroy(m_vrScreenshotTex);
@@ -2088,7 +2137,11 @@ RenderDevice::~RenderDevice()
    }
 
    // Delete preview window we eventually created in constructor
-   if (g_pplayer->IsVR() && m_outputWnd.size() > 1)
+#ifdef ENABLE_XR
+   if ((g_pplayer ? g_pplayer->IsVR() : m_vrDevice != nullptr) && m_outputWnd.size() > 1)
+#else
+   if (g_pplayer && g_pplayer->IsVR() && m_outputWnd.size() > 1)
+#endif
       delete m_outputWnd[1];
 
 
@@ -2103,7 +2156,8 @@ RenderDevice::~RenderDevice()
    m_rendererInitialized.release();
    while (!m_renderDeviceAlive)
    {
-      g_pplayer->ProcessOSMessages(false);
+      if (g_pplayer)
+         g_pplayer->ProcessOSMessages(false);
       Sleep(0);
    }
    if (m_renderThread.joinable())

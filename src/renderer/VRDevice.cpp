@@ -978,12 +978,81 @@ void VRDevice::CreateSession()
    g_pplayer->m_pininput.AddInputHandler(std::move(inputHandler));
 }
 
+void VRDevice::DetachInput(InputManager& pininput)
+{
+   m_viewAdjustMode = ViewAdjustMode::None;
+   m_grabEnabled = false;
+   if (m_xrInputHandler && !m_detachedInputHandler)
+   {
+      m_xrInputHandler->DetachInputManager();
+      m_detachedInputHandler = pininput.RemoveInputHandler(m_xrInputHandler);
+   }
+}
+
+void VRDevice::AttachInput(InputManager& pininput)
+{
+   if (m_xrInputHandler && m_detachedInputHandler)
+   {
+      m_xrInputHandler->RegisterWithInputManager(pininput);
+      pininput.AddInputHandler(std::move(m_detachedInputHandler));
+   }
+}
+
+void VRDevice::OnTableSwitched(const PinTable* const table)
+{
+   if (table == nullptr)
+      return;
+   Vertex3Ds sceneMin(FLT_MAX, FLT_MAX, FLT_MAX);
+   Vertex3Ds sceneMax(-FLT_MAX, -FLT_MAX, -FLT_MAX);
+   vector<Vertex3Ds> bounds;
+   for (IEditable* editable : table->GetParts())
+   {
+      if (editable->GetPartGroup() && editable->GetPartGroup()->GetReferenceSpace() != PartGroupData::SpaceReference::SR_PLAYFIELD)
+         continue;
+      Primitive* prim = editable->GetItemType() == eItemPrimitive ? static_cast<Primitive*>(editable) : nullptr;
+      bool prevVisibility = false;
+      if (prim)
+      {
+         prevVisibility = prim->m_d.m_visible;
+         prim->m_d.m_visible = true;
+      }
+      editable->GetBoundingVertices(bounds, nullptr);
+      if (prim)
+         prim->m_d.m_visible = prevVisibility;
+      for (const auto& v : bounds)
+      {
+         sceneMin.x = min(sceneMin.x, v.x);
+         sceneMin.y = min(sceneMin.y, v.y);
+         sceneMin.z = min(sceneMin.z, v.z);
+         sceneMax.x = max(sceneMax.x, v.x);
+         sceneMax.y = max(sceneMax.y, v.y);
+         sceneMax.z = max(sceneMax.z, v.z);
+      }
+      bounds.clear();
+   }
+   m_sceneSize = (sceneMax - sceneMin).Length();
+   m_passthroughEnabled = m_passthroughAvailable && table->m_settings.GetPlayerVR_UsePassthroughColor();
+   SetRealOcclusionEnabled(m_passthroughEnabled && table->m_settings.GetPlayerVR_RealOcclusion());
+   m_viewAdjustMode = ViewAdjustMode::None;
+   m_grabEnabled = false;
+   m_feetHeight = 0.f;
+   m_feetMeasureDelay = 60;
+   m_slope = 0.f;
+   m_worldDirty = true;
+}
+
 void VRDevice::ReleaseSession()
 {
    assert(m_session);
 
-   g_pplayer->m_pininput.RemoveInputHandler(m_xrInputHandler);
-   m_xrInputHandler = nullptr;
+   if (m_xrInputHandler)
+   {
+      if (m_detachedInputHandler)
+         m_detachedInputHandler.reset();
+      else if (g_pplayer)
+         g_pplayer->m_pininput.RemoveInputHandler(m_xrInputHandler);
+      m_xrInputHandler = nullptr;
+   }
 
    // Destroy the swapchian render targets, and color/depth image views
    m_swapchainRenderTargets.clear();
@@ -1755,6 +1824,41 @@ void VRDevice::RenderFrame(RenderDevice* rd, const std::function<void(RenderTarg
    if (!rendered)
       submitFrame(nullptr);
 }
+
+void VRDevice::RenderStandbyFrame()
+{
+   if (!m_sessionRunning)
+   {
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      return;
+   }
+
+   UpdatePassthrough();
+
+   XrFrameState frameState { XR_TYPE_FRAME_STATE };
+   constexpr XrFrameWaitInfo frameWaitInfo { XR_TYPE_FRAME_WAIT_INFO };
+   OPENXR_CHECK(xrWaitFrame(m_session, &frameWaitInfo, &frameState), "Failed to wait for XR Standby Frame.");
+
+   constexpr XrFrameBeginInfo frameBeginInfo { XR_TYPE_FRAME_BEGIN_INFO };
+   OPENXR_CHECK(xrBeginFrame(m_session, &frameBeginInfo), "Failed to begin XR Standby Frame.");
+
+   std::vector<XrCompositionLayerBaseHeader*> layers;
+   XrCompositionLayerPassthroughFB layerPassthrough { XR_TYPE_COMPOSITION_LAYER_PASSTHROUGH_FB };
+   if (frameState.shouldRender && m_passthroughEnabled && m_passthroughLayer != XR_NULL_HANDLE)
+   {
+      layerPassthrough.layerHandle = m_passthroughLayer;
+      layerPassthrough.flags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+      layerPassthrough.space = XR_NULL_HANDLE;
+      layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader*>(&layerPassthrough));
+   }
+
+   XrFrameEndInfo frameEndInfo { XR_TYPE_FRAME_END_INFO };
+   frameEndInfo.displayTime = frameState.predictedDisplayTime;
+   frameEndInfo.environmentBlendMode = m_environmentBlendMode;
+   frameEndInfo.layerCount = static_cast<uint32_t>(layers.size());
+   frameEndInfo.layers = layers.data();
+   OPENXR_CHECK(xrEndFrame(m_session, &frameEndInfo), "Failed to end XR Standby Frame.");
+}
 #endif
 
 void VRDevice::OffsetTable(float dx, float dy, float dz)
@@ -2319,6 +2423,9 @@ void VRDevice::PlaceOnFloor()
    m_feetMeasureDelay = 1;
    m_worldDirty = true;
    #if defined(ENABLE_XR)
+   #if defined(ENABLE_BGFX)
+   HologramRoom::PlaceAllOnFloor(GetFloorHeight());
+   #endif
    m_floorProbeRequested = true;
    PLOGI << std::format("Table placed on the floor, size {:.0f}%, floor at {:.1f} cm from the one of the headset", 100.f * m_scale, GetFloorHeight());
    #endif

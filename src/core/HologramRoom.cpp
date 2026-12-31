@@ -54,7 +54,7 @@ constexpr float VPUToMeters = static_cast<float>(0.0254 * 1.0625 / 50.);
 std::filesystem::path GetFolder() { return g_app->m_fileLocator.GetAppPath(FileLocator::AppSubFolder::Preferences) / "holograms"; }
 
 // Position in the room of a copy, from meters to the tracking space in VP units
-Matrix3D GetPlacementMatrix(const VRTableGrab::Placement& placement)
+Matrix3D GetPlacementMatrix(const VRTableGrab::Placement& placement, const Hologram& hologram)
 {
    const float yaw = ANGTORAD(placement.yaw), c = cosf(yaw), s = sinf(yaw);
    Matrix3D rotation = Matrix3D::MatrixIdentity(); // Around the vertical axis, counterclockwise when seen from above
@@ -62,7 +62,8 @@ Matrix3D GetPlacementMatrix(const VRTableGrab::Placement& placement)
    rotation._13 = -s;
    rotation._31 = s;
    rotation._33 = c;
-   return Matrix3D::MatrixScale(placement.scale / VPUToMeters) * rotation
+   const float baseY = hologram.m_min[1] > 0.05f ? -hologram.m_min[1] : 0.f;
+   return Matrix3D::MatrixTranslate(0.f, baseY, 0.f) * Matrix3D::MatrixScale(placement.scale / VPUToMeters) * rotation
       * Matrix3D::MatrixTranslate(-0.01f * placement.x / VPUToMeters, 0.01f * placement.height / VPUToMeters, -0.01f * placement.y / VPUToMeters);
 }
 
@@ -174,9 +175,12 @@ HologramRoom::~HologramRoom()
    m_cancel = true;
    if (m_builder.joinable())
       m_builder.join(); // It reads the shapes and the images of the table
-   const std::lock_guard lock(s_mutex);
-   for (const Instance& instance : s_instances)
-      instance.model->Release();
+   if (!m_keepGpuResources)
+   {
+      const std::lock_guard lock(s_mutex);
+      for (const Instance& instance : s_instances)
+         instance.model->Release();
+   }
 }
 
 bool HologramRoom::IsSupported() { return g_isMobile && g_pplayer && g_pplayer->m_vrDevice && g_pplayer->m_renderer->m_renderDevice->m_basicShader->HasHologramPrograms(); }
@@ -406,44 +410,77 @@ bool HologramRoom::SwitchTo(const size_t instanceIndex)
       }
    }
 
-   // Compute the current active table's pose in hologram coordinates
-   const Matrix3D toTracking = m_player->m_vrDevice->GetSpaceToTracking(PartGroupData::SpaceReference::SR_PLAYFIELD);
+   // Compute the current active table's pose in hologram coordinates (same floor rule as StartRecording)
+   const VRDevice* const vr = m_player->m_vrDevice;
+   const Matrix3D toTracking = vr->GetSpaceToTracking(PartGroupData::SpaceReference::SR_PLAYFIELD);
    const float centerX = 0.5f * (table->m_left + table->m_right), centerY = 0.5f * (table->m_top + table->m_bottom);
    const Vertex3Ds center = toTracking.MultiplyVectorNoPerspective({ centerX, centerY, 0.f });
    const Vertex3Ds right = toTracking.MultiplyVectorNoPerspective({ centerX + 1000.f, centerY, 0.f }) - center;
-   const float oldFloor = m_player->m_vrDevice->GetRoomFloorHeight();
+   const float oldFloor = vr->GetRoomFloorHeight();
+   const float tableZ = vr->IsLockFeetToGround() && vr->IsFloorKnown() ? 0.f : vr->GetSceneOffset().z;
    VRTableGrab::Placement currentPlacement {};
    currentPlacement.x = -100.f * center.x * VPUToMeters;
    currentPlacement.y = -100.f * center.z * VPUToMeters;
    currentPlacement.yaw = RADTOANG(atan2f(-right.z, right.x));
-   currentPlacement.height = oldFloor + m_player->m_vrDevice->GetSceneOffset().z;
-   currentPlacement.scale = m_player->m_vrDevice->GetTableScale();
+   currentPlacement.height = oldFloor + tableZ;
+   currentPlacement.scale = vr->GetTableScale();
 
    // Store target height relative to the floor so PlaceAtHologram is independent of floor re-probing
-   targetPlacement.height -= oldFloor;
+   VRTableGrab::Placement pendingPlacement = targetPlacement;
+   pendingPlacement.height -= oldFloor;
+
+   const float outMinY = outgoingModel && outgoingModel->hologram ? outgoingModel->hologram->m_min[1] : 0.f;
+   const float tgtMinY = targetModel->hologram ? targetModel->hologram->m_min[1] : 0.f;
 
    {
       const std::lock_guard lock(s_mutex);
       if (instanceIndex >= s_instances.size() || s_instances[instanceIndex].model != targetModel)
          return false;
-      s_instances.erase(s_instances.begin() + static_cast<ptrdiff_t>(instanceIndex));
-      if (std::ranges::none_of(s_instances, [&targetModel](const Instance& instance) { return instance.model == targetModel; }))
-         targetModel->Release();
+      // Keep the target hologram visible during table load; OnTableLoaded() removes it once the live table is ready
+      s_instances[instanceIndex].switchingOut = true;
       if (outgoingModel)
       {
          Instance& outgoingInstance = s_instances.emplace_back();
          outgoingInstance.model = std::move(outgoingModel);
          outgoingInstance.placement = currentPlacement;
       }
-      s_pendingTablePlacement = targetPlacement;
+      s_pendingTablePlacement = pendingPlacement;
       s_hasPendingTablePlacement = true;
    }
 
-   PLOGI << std::format("Switching from '{}' to '{}' ({})", table->m_title, targetModel->hologram ? targetModel->hologram->m_name : targetModel->path.stem().string(), targetModel->tablePath.string());
+   PLOGI << std::format("Switching from '{}' to '{}' ({}) | out=({:.1f},{:.1f},h={:.1f},yaw={:.1f},s={:.2f},minY={:.2f}) tgt=({:.1f},{:.1f},h={:.1f},yaw={:.1f},s={:.2f},minY={:.2f}) floor={:.1f} tableZ={:.1f}",
+      table->m_title, targetModel->hologram ? targetModel->hologram->m_name : targetModel->path.stem().string(), targetModel->tablePath.string(),
+      currentPlacement.x, currentPlacement.y, currentPlacement.height, currentPlacement.yaw, currentPlacement.scale, outMinY,
+      targetPlacement.x, targetPlacement.y, targetPlacement.height, targetPlacement.yaw, targetPlacement.scale, tgtMinY,
+      oldFloor, vr->GetSceneOffset().z);
    VPinballLib::VPinballLib::Instance().RequestTableSwitch(targetModel->tablePath);
    m_player->SetCloseState(Player::CS_SWITCH_TABLE);
    return true;
 #endif
+}
+
+void HologramRoom::OnTableLoaded()
+{
+   const std::lock_guard lock(s_mutex);
+   for (auto it = s_instances.begin(); it != s_instances.end();)
+   {
+      if (!it->switchingOut)
+      {
+         ++it;
+         continue;
+      }
+      const std::shared_ptr<Model> model = it->model;
+      it = s_instances.erase(it);
+      if (std::ranges::none_of(s_instances, [&model](const Instance& instance) { return instance.model == model; }))
+         model->Release();
+   }
+}
+
+void HologramRoom::PlaceAllOnFloor(const float floorHeight)
+{
+   const std::lock_guard lock(s_mutex);
+   for (Instance& instance : s_instances)
+      instance.placement.height = floorHeight;
 }
 
 bool HologramRoom::ConsumePendingTablePlacement(VRTableGrab::Placement& placement)
@@ -574,7 +611,7 @@ void HologramRoom::Render(Renderer* const renderer)
          continue;
       // Skip the ones which are out of view
       const Hologram& hologram = *instance.model->hologram;
-      renderer->UpdateBasicShaderMatrix(GetPlacementMatrix(instance.placement));
+      renderer->UpdateBasicShaderMatrix(GetPlacementMatrix(instance.placement, hologram));
       bool isVisible = false;
       for (int eye = 0; eye < rd->m_nEyes; eye++)
       {
@@ -634,7 +671,7 @@ void HologramRoom::Render(Renderer* const renderer)
       const Instance& instance = *item.instance;
       Model& model = *instance.model;
       const Hologram& hologram = *model.hologram;
-      renderer->UpdateBasicShaderMatrix(GetPlacementMatrix(instance.placement));
+      renderer->UpdateBasicShaderMatrix(GetPlacementMatrix(instance.placement, hologram));
       auto lamps = std::make_shared<vector<vec4>>(Shader::HologramUniformCount + Shader::HologramUniform2Count + Shader::HologramMaterialUniformCount);
       vector<vec4> values(Hologram::MaxLamps);
       hologram.GetLamps(time, instance.grab.IsHolding() ? 1.7f : instance.pointed ? 1.35f : 1.f, surfaceLight, reinterpret_cast<float*>(values.data()));

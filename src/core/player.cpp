@@ -260,7 +260,21 @@ Player::Player(PinTable *const table, const PlayMode playMode)
    set_denormals_flush_to_zero();
 
    bool useVR = false;
+   RenderDevice* reusedRenderDevice = nullptr;
    #if defined(ENABLE_XR)
+      #if defined(__LIBVPINBALL__) && defined(ENABLE_BGFX)
+      if (VPinballLib::VPinballLib::Instance().TakePersistentVRHost(m_vrDevice, m_playfieldWnd, reusedRenderDevice))
+      {
+         useVR = true;
+         m_vrDevice->OnTableSwitched(m_ptable);
+         m_vrDevice->AttachInput(m_pininput);
+         VRTableGrab::Placement pendingPlacement;
+         if (HologramRoom::ConsumePendingTablePlacement(pendingPlacement))
+            m_vrDevice->PlaceAtHologram(pendingPlacement, m_ptable);
+      }
+      else
+      #endif
+      {
       const int vrDetectionMode = m_ptable->m_settings.GetPlayerVR_AskToTurnOn();
       if (vrDetectionMode != 2) // 2 is VR off (0 is VR on, 1 is autodetect)
       {
@@ -292,6 +306,7 @@ Player::Player(PinTable *const table, const PlayMode playMode)
                m_vrDevice->PlaceAtHologram(pendingPlacement, m_ptable);
          }
          #endif
+      }
       }
    #endif
 
@@ -325,7 +340,8 @@ Player::Player(PinTable *const table, const PlayMode playMode)
       const Settings& settings = g_app->m_settings; // Always use main application settings (not overridable per table)
       if (stereo3D == STEREO_VR)
       {
-         m_playfieldWnd = new VPX::Window(m_vrDevice->GetEyeWidth(), m_vrDevice->GetEyeHeight());
+         if (m_playfieldWnd == nullptr)
+            m_playfieldWnd = new VPX::Window(m_vrDevice->GetEyeWidth(), m_vrDevice->GetEyeHeight());
 
          // Disable VSync for VR (sync is performed by the VR runtime)
          m_videoSyncMode = VideoSyncMode::VSM_NONE;
@@ -390,7 +406,7 @@ Player::Player(PinTable *const table, const PlayMode playMode)
 
    try
    {
-      m_renderer = std::make_unique<Renderer>(m_ptable, m_playfieldWnd, m_videoSyncMode, stereo3D);
+      m_renderer = std::make_unique<Renderer>(m_ptable, m_playfieldWnd, m_videoSyncMode, stereo3D, reusedRenderDevice);
    }
    catch (HRESULT hr)
    {
@@ -916,6 +932,12 @@ Player::Player(PinTable *const table, const PlayMode playMode)
    wintimer_init();
    m_liveUI = new LiveUI(m_renderer->m_renderDevice);
    m_liveUI->m_ballControl.LoadSettings(m_ptable->m_settings);
+   #if defined(ENABLE_XR) && defined(ENABLE_BGFX)
+   if (IsVR() && g_isMobile)
+      m_holograms = std::make_unique<HologramRoom>(this);
+   if (reusedRenderDevice != nullptr)
+      reusedRenderDevice->ExitVRStandby();
+   #endif
 
    m_tblMirrorEnabled = m_ptable->m_settings.GetPlayer_Mirror();
    #ifndef __STANDALONE__
@@ -1426,6 +1448,10 @@ Player::Player(PinTable *const table, const PlayMode playMode)
    m_physics->StartPhysics();
 
    m_isLoading = false;
+   #if defined(ENABLE_XR) && defined(ENABLE_BGFX)
+   if (m_holograms)
+      m_holograms->OnTableLoaded();
+   #endif
 
 #ifdef __ANDROID__
    // Give back the memory which was only needed for loading: the headset regularly measures the memory of the app, and this blocks it longer when there is more
@@ -1450,10 +1476,6 @@ Player::Player(PinTable *const table, const PlayMode playMode)
 
    if (g_isMobile)
       PLOGI << ProcessMemory::Describe();
-   #if defined(ENABLE_XR) && defined(ENABLE_BGFX)
-   if (IsVR() && g_isMobile)
-      m_holograms = std::make_unique<HologramRoom>(this);
-   #endif
    PLOGI << "Startup done" << PageTables(); // For profiling
 
 #ifdef __LIBVPINBALL__
@@ -1490,6 +1512,12 @@ Player::~Player()
    m_closing = CS_CLOSED;
    PLOGI << "Closing player...";
 
+   #if defined(__LIBVPINBALL__) && defined(ENABLE_XR) && defined(ENABLE_BGFX)
+   const bool keepVRHost = tableSwitchRequested && IsVR() && m_renderer && m_renderer->m_renderDevice && m_playfieldWnd;
+   if (keepVRHost)
+      m_renderer->m_renderDevice->EnterVRStandby();
+   #endif
+
    // Signal plugins early since most fields will become invalid
    m_pluginAPI.OnGameEnd();
 
@@ -1505,6 +1533,10 @@ Player::~Player()
    m_liveUI = nullptr;
 
    #if defined(ENABLE_XR) && defined(ENABLE_BGFX)
+   #if defined(__LIBVPINBALL__)
+   if (keepVRHost && m_holograms)
+      m_holograms->SetKeepGpuResources(true);
+   #endif
    m_holograms = nullptr; // Waits for the one being made
    #endif
 
@@ -1725,17 +1757,33 @@ Player::~Player()
    SDL_UnregisterApp();
 #endif
 
-   #ifdef ENABLE_XR
-   if (m_vrDevice)
-      m_vrDevice->DiscardVisibilityMask();
+   #if defined(__LIBVPINBALL__) && defined(ENABLE_XR) && defined(ENABLE_BGFX)
+   if (keepVRHost)
+   {
+      m_vrDevice->DetachInput(m_pininput);
+      RenderDevice* const savedRenderDevice = m_renderer->DetachRenderDevice();
+      savedRenderDevice->ResetForTableSwitch();
+      m_renderer = nullptr;
+      LockForegroundWindow(false);
+      VPinballLib::VPinballLib::Instance().SavePersistentVRHost(m_vrDevice, m_playfieldWnd, savedRenderDevice);
+      m_playfieldWnd = nullptr;
+      m_vrDevice = nullptr;
+   }
+   else
    #endif
-   m_renderer = nullptr;
-   LockForegroundWindow(false);
-   delete m_playfieldWnd;
-   m_playfieldWnd = nullptr;
+   {
+      #ifdef ENABLE_XR
+      if (m_vrDevice)
+         m_vrDevice->DiscardVisibilityMask();
+      #endif
+      m_renderer = nullptr;
+      LockForegroundWindow(false);
+      delete m_playfieldWnd;
+      m_playfieldWnd = nullptr;
 
-   delete m_vrDevice;
-   m_vrDevice = nullptr;
+      delete m_vrDevice;
+      m_vrDevice = nullptr;
+   }
 
    SDL_QuitSubSystem(SDL_INIT_VIDEO); // Balances the init done in the constructor
 
@@ -2956,7 +3004,11 @@ void Player::SubmitLoadingFrame(const string &text, const float progress)
          rd->m_outputArea = {};
          rd->SetRenderTarget("Loading"s, output, false);
          rd->ResetRenderState();
-         rd->Clear(clearType::TARGET, 0x00000000);
+         rd->Clear(clearType::TARGET | clearType::ZBUFFER, 0x00000000);
+         #if defined(ENABLE_XR)
+         if (m_holograms && HologramRoom::GetCount() > 0)
+            m_holograms->Render(m_renderer.get());
+         #endif
          m_liveUI->RenderLoading(text, progress);
       }
       SubmitFrame();

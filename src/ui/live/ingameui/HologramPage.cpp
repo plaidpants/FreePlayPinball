@@ -79,6 +79,12 @@ void HologramPage::BuildPage()
             m_player->m_liveUI->HideUI();
             m_player->m_pininput.StartVRTableMove();
          }));
+      AddItem(std::make_unique<InGameUIItem>("Place All on Floor"s, "Stand all holograms in the room level on the floor"s,
+         [this]()
+         {
+            HologramRoom::PlaceAllOnFloor(m_player->m_vrDevice->GetRoomFloorHeight());
+            m_player->m_liveUI->PushNotification("All holograms placed on the floor"s, 2000);
+         }));
       AddItem(std::make_unique<InGameUIItem>("Remove the Last One"s, "Select to remove the last hologram which was added. Its recording is kept"s,
          [this, room]()
          {

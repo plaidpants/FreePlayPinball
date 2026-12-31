@@ -16,8 +16,9 @@ class PinTable;
 class Renderer final
 {
 public:
-   Renderer(PinTable* const table, VPX::Window* wnd, VideoSyncMode& syncMode, const StereoMode stereo3D);
+   Renderer(PinTable* const table, VPX::Window* wnd, VideoSyncMode& syncMode, const StereoMode stereo3D, RenderDevice* existingRenderDevice = nullptr);
    ~Renderer();
+   RenderDevice* DetachRenderDevice() { m_ownsRenderDevice = false; return m_renderDevice; }
 
    void GetRenderSize(int& w, int& h) const { w = m_renderWidth; h = m_renderHeight; }
    void GetRenderSizeAA(int& w, int& h) const { w = m_pOffscreenBackBufferTexture1->GetWidth(); h = m_pOffscreenBackBufferTexture1->GetHeight(); }
@@ -216,6 +217,7 @@ public:
    CGpuProfiler m_gpu_profiler;
 
    RenderDevice* m_renderDevice = nullptr;
+   bool m_ownsRenderDevice = true;
 
    // free-camera-mode-fly-around parameters
    Vertex3Ds m_cam = Vertex3Ds(0.f, 0.f, 0.f);

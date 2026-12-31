@@ -43,7 +43,7 @@ extern marker_series series;
 
 ////////////////////////////////////////////////////////////////////////////////
 
-Renderer::Renderer(PinTable* const table, VPX::Window* wnd, VideoSyncMode& syncMode, const StereoMode stereo3D)
+Renderer::Renderer(PinTable* const table, VPX::Window* wnd, VideoSyncMode& syncMode, const StereoMode stereo3D, RenderDevice* existingRenderDevice)
    : m_sceneLighting(table) 
    , m_stereo3D(stereo3D)
    , m_table(table)
@@ -96,15 +96,23 @@ Renderer::Renderer(PinTable* const table, VPX::Window* wnd, VideoSyncMode& syncM
    const bool useNvidiaApi = m_table->m_settings.GetPlayer_UseNVidiaAPI();
    const bool compressTextures = m_table->m_settings.GetPlayer_CompressTextures();
    const int nEyes = (m_stereo3D == STEREO_VR || m_stereo3D != STEREO_OFF) ? 2 : 1;
-   try {
-      m_renderDevice = new RenderDevice(wnd, 
-         nEyes == 2, 
-         IsAnaglyphStereoMode(m_stereo3D),
-         m_stereo3D == STEREO_VR, useNvidiaApi, compressTextures, nMSAASamples, syncMode);
+   if (existingRenderDevice != nullptr)
+   {
+      m_renderDevice = existingRenderDevice;
+      m_ownsRenderDevice = false;
    }
-   catch (...) {
-      // TODO better error handling => just let the exception up ?
-      throw(E_FAIL);
+   else
+   {
+      try {
+         m_renderDevice = new RenderDevice(wnd, 
+            nEyes == 2, 
+            IsAnaglyphStereoMode(m_stereo3D),
+            m_stereo3D == STEREO_VR, useNvidiaApi, compressTextures, nMSAASamples, syncMode);
+      }
+      catch (...) {
+         // TODO better error handling => just let the exception up ?
+         throw(E_FAIL);
+      }
    }
 
    if (const bool isHdr2020 = (g_pplayer->m_vrDevice == nullptr) && m_renderDevice->m_outputWnd[0]->IsWCGBackBuffer(); isHdr2020)
@@ -416,7 +424,8 @@ Renderer::~Renderer()
    m_ballEnvSampler = nullptr;
    m_envSampler = nullptr;
    m_aoDitherSampler = nullptr;
-   delete m_renderDevice;
+   if (m_ownsRenderDevice)
+      delete m_renderDevice;
 }
 
 Renderer::SceneLighting::SceneLighting(PinTable* const table)

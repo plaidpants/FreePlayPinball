@@ -10,6 +10,10 @@
 #include "core/VPXPluginAPIImpl.h"
 #include "parts/pintable.h"
 #include "renderer/Renderer.h"
+#if defined(ENABLE_XR) && defined(ENABLE_BGFX)
+#include "renderer/VRDevice.h"
+#include "renderer/Window.h"
+#endif
 #include "VPXProgress.h"
 #include "WebServer.h"
 
@@ -165,11 +169,17 @@ void VPinballLib::AppIterate()
                PLOGE.printf("Failed to create Player for %s", nextTable.string().c_str());
                m_pTable->Release();
                m_pTable = nullptr;
+               #if defined(ENABLE_XR) && defined(ENABLE_BGFX)
+               DestroyPersistentVRHost();
+               #endif
                SendEvent(VPINBALL_EVENT_PLAYER_CLOSED, nullptr);
             }
          }
          else {
             PLOGE.printf("Failed to load table for switch: %s", nextTable.string().c_str());
+            #if defined(ENABLE_XR) && defined(ENABLE_BGFX)
+            DestroyPersistentVRHost();
+            #endif
             SendEvent(VPINBALL_EVENT_PLAYER_CLOSED, nullptr);
          }
       }
@@ -182,11 +192,19 @@ void VPinballLib::AppQuit()
    // settings saved by its machine would be lost, and the headset session would prevent the menu from starting again
    m_pendingTableSwitch.clear();
    if (!m_gameLoop || !g_pplayer)
+   {
+      #if defined(ENABLE_XR) && defined(ENABLE_BGFX)
+      DestroyPersistentVRHost();
+      #endif
       return;
+   }
    PLOGI.printf("App closed while playing: closing the table");
    m_captureInProgress = false;
    g_pplayer->SetCloseState(Player::CS_CLOSE_APP);
    AppIterate();
+   #if defined(ENABLE_XR) && defined(ENABLE_BGFX)
+   DestroyPersistentVRHost();
+   #endif
    PLOGI.printf("Table closed");
 }
 
@@ -558,5 +576,40 @@ void VPinballLib::RequestTableSwitch(const std::filesystem::path& tablePath)
 {
    m_pendingTableSwitch = tablePath;
 }
+
+#if defined(ENABLE_XR) && defined(ENABLE_BGFX)
+void VPinballLib::SavePersistentVRHost(VRDevice* const vrDevice, VPX::Window* const playfieldWnd, RenderDevice* const renderDevice)
+{
+   DestroyPersistentVRHost();
+   m_persistentVRDevice = vrDevice;
+   m_persistentPlayfieldWnd = playfieldWnd;
+   m_persistentRenderDevice = renderDevice;
+}
+
+bool VPinballLib::TakePersistentVRHost(VRDevice*& vrDevice, VPX::Window*& playfieldWnd, RenderDevice*& renderDevice)
+{
+   if (!m_persistentVRDevice || !m_persistentPlayfieldWnd || !m_persistentRenderDevice)
+      return false;
+   vrDevice = m_persistentVRDevice;
+   playfieldWnd = m_persistentPlayfieldWnd;
+   renderDevice = m_persistentRenderDevice;
+   m_persistentVRDevice = nullptr;
+   m_persistentPlayfieldWnd = nullptr;
+   m_persistentRenderDevice = nullptr;
+   return true;
+}
+
+void VPinballLib::DestroyPersistentVRHost()
+{
+   if (m_persistentVRDevice)
+      m_persistentVRDevice->DiscardVisibilityMask();
+   delete m_persistentRenderDevice;
+   m_persistentRenderDevice = nullptr;
+   delete m_persistentPlayfieldWnd;
+   m_persistentPlayfieldWnd = nullptr;
+   delete m_persistentVRDevice;
+   m_persistentVRDevice = nullptr;
+}
+#endif
 
 }

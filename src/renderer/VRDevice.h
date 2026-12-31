@@ -245,6 +245,10 @@ public:
    bgfx::RendererType::Enum GetGraphicContextType() const;
    void PollEvents();
    void RenderFrame(class RenderDevice* rd, const std::function<void(RenderTarget* vrRenderTarget)>& submitFrame);
+   void RenderStandbyFrame();
+   void DetachInput(class InputManager& pininput);
+   void AttachInput(class InputManager& pininput);
+   void OnTableSwitched(const class PinTable* table);
    void UpdateVisibilityMask(class RenderDevice* rd);
    bool UseDepthBuffer() const { return m_depthExtensionSupported; }
    bgfx::TextureFormat::Enum GetDepthFormat() const { return m_depthSwapchainInfo.format; }
@@ -470,5 +474,6 @@ private:
    float m_sceneSize = 0.f;
 
    XRInputHandler* m_xrInputHandler = nullptr;
+   std::unique_ptr<InputManager::InputHandler> m_detachedInputHandler;
 #endif
 };

@@ -368,7 +368,16 @@ private:
    static void RenderThread(RenderDevice* rd, bgfx::Init init);
    void BGFXDesktopRenderLoop(const bgfx::Init& init);
 #ifdef ENABLE_XR
+public:
+   void EnterVRStandby();
+   void ExitVRStandby();
+   void ResetForTableSwitch();
+private:
    void BGFXOpenXRRenderLoop(const bgfx::Init& init);
+   class VRDevice* m_vrDevice = nullptr;
+   std::atomic<bool> m_vrStandby = false;
+   std::atomic<bool> m_vrStandbyNeedAck = false;
+   std::binary_semaphore m_vrStandbyAck { 0 };
 #endif
 
    uint32_t m_frameIndex = 0;

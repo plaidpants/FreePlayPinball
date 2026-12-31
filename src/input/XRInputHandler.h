@@ -22,6 +22,7 @@ private:
    struct ActionTracker
    {
       std::string path;
+      std::string name;
       XrAction action;
       XrActionType type;
       bool isActive = false;
@@ -41,7 +42,7 @@ private:
 
 public:
    XRInputHandler(InputManager& pininput, XrInstance instance, XrSession session)
-      : m_pininput(pininput)
+      : m_pininput(&pininput)
       , m_instance(instance)
       , m_session(session)
    {
@@ -49,8 +50,6 @@ public:
       CopyToXrBuffer(actionSetInfo.actionSetName, "vpx_generic_input"s);
       CopyToXrBuffer(actionSetInfo.localizedActionSetName, "VPX Generic Input"s);
       xrCreateActionSet(m_instance, &actionSetInfo, &m_actionSet);
-
-      m_joyId = m_pininput.RegisterDevice("OpenXR", InputManager::DeviceType::VRController, "VR Controller");
 
       // There is no way to enumerate and listen for change in OpenXR, so we do it the other way: we define all known input paths and listen for changes on all of them
       std::vector<std::pair<std::string, XrActionType>> allPaths = { // Common Buttons (Boolean)
@@ -105,6 +104,7 @@ public:
          std::string name = path;
          std::replace(name.begin(), name.end(), '/', '_');
          name.erase(0, 1); // remove leading underscore
+         tracker.name = name;
 
          CopyToXrBuffer(actionInfo.actionName, name);
          CopyToXrBuffer(actionInfo.localizedActionName, path);
@@ -116,9 +116,7 @@ public:
          bindings.push_back({ tracker.action, xrPath });
          m_trackers.push_back(tracker);
 
-         if (type == XR_ACTION_TYPE_BOOLEAN_INPUT || type == XR_ACTION_TYPE_FLOAT_INPUT)
-            m_pininput.RegisterElementName(m_joyId, type == XR_ACTION_TYPE_FLOAT_INPUT, tracker.pinInputId, name);
-         else if (type == XR_ACTION_TYPE_VIBRATION_OUTPUT)
+         if (type == XR_ACTION_TYPE_VIBRATION_OUTPUT)
             m_hapticActions.push_back(tracker.action);
       }
 
@@ -143,35 +141,64 @@ public:
       attachInfo.actionSets = &m_actionSet;
       xrAttachSessionActionSets(m_session, &attachInfo);
 
+      RegisterWithInputManager(pininput);
+   }
+
+   void DetachInputManager()
+   {
+      m_pininput = nullptr;
+      m_viewAdjustHandler = nullptr;
+      m_viewAdjustAxes = {};
+      m_viewAdjustGrips[0] = m_viewAdjustGrips[1] = false;
+      m_viewAdjustModeChanged = false;
+      m_lastUpdateUs = 0;
+   }
+
+   void RegisterWithInputManager(InputManager& pininput)
+   {
+      m_pininput = &pininput;
+      m_viewAdjustHandler = nullptr;
+      m_viewAdjustAxes = {};
+      m_viewAdjustGrips[0] = m_viewAdjustGrips[1] = false;
+      m_viewAdjustModeChanged = false;
+      m_lastUpdateUs = 0;
+      m_joyId = m_pininput->RegisterDevice("OpenXR", InputManager::DeviceType::VRController, "VR Controller");
+      for (auto& t : m_trackers)
+      {
+         t.squeezed = false;
+         if (t.type == XR_ACTION_TYPE_BOOLEAN_INPUT || t.type == XR_ACTION_TYPE_FLOAT_INPUT)
+            m_pininput->RegisterElementName(m_joyId, t.type == XR_ACTION_TYPE_FLOAT_INPUT, t.pinInputId, t.name);
+      }
+
       auto defaultMapping = [this](InputManager::MappingSetupHandler& map)
       {
-         map.MapAction(ButtonMapping::Create(m_joyId, 16, 0.3f), m_pininput.GetLeftFlipperActionId()); // Trigger
-         map.MapAction(ButtonMapping::Create(m_joyId, 17, 0.3f), m_pininput.GetRightFlipperActionId());
-         map.MapAction(ButtonMapping::Create(m_joyId, 16, 0.6f), m_pininput.GetStagedLeftFlipperActionId());
-         map.MapAction(ButtonMapping::Create(m_joyId, 17, 0.6f), m_pininput.GetStagedRightFlipperActionId());
-         map.MapAction(ButtonMapping::Create(m_joyId, 12), m_pininput.GetVRViewAdjustActionId()); // Left Thumbstick click (toggle table size & distance adjustment with the sticks; view recentering and controller view centering are not mapped)
-         map.MapAction(ButtonMapping::Create(m_joyId, 13), m_pininput.GetLaunchBallActionId()); // Right Thumbstick click
-         map.MapAction(ButtonMapping::Create(m_joyId, 4), m_pininput.GetLeftMagnaActionId()); // Squeeze
-         map.MapAction(ButtonMapping::Create(m_joyId, 5), m_pininput.GetRightMagnaActionId());
-         map.MapAction(ButtonMapping::Create(m_joyId, 11), m_pininput.GetAddCreditActionId(0)); // Right buttons
-         map.MapAction(ButtonMapping::Create(m_joyId, 10), m_pininput.GetStartActionId());
-         map.MapAction(ButtonMapping::Create(m_joyId, 2), m_pininput.GetOpenInGameUIActionId()); // Left menu button (long press = coin door)
-         map.MapAction(ButtonMapping::Create(m_joyId, 9), m_pininput.GetVRChangeViewActionId()); // Left Y button (toggle table position & angle adjustment with the sticks)
-         map.MapAction(ButtonMapping::Create(m_joyId, 8), m_pininput.GetVRViewAwayActionId()); // Left X button (no direct exit, quitting is done through the in-game UI)
-         map.MapAction(ButtonMapping::Create(m_joyId, 21, -0.9f, true), m_pininput.GetUIDownActionId()); // Left vertical stick
-         map.MapAction(ButtonMapping::Create(m_joyId, 21, 0.9f), m_pininput.GetUIUpActionId());
-         map.MapAction(ButtonMapping::Create(m_joyId, 22, -0.9f, true), m_pininput.GetUILeftActionId()); // Right horizontal stick
-         map.MapAction(ButtonMapping::Create(m_joyId, 22, 0.9f), m_pininput.GetUIRightActionId());
-         std::unique_ptr<PlungerSensor> plunger = std::make_unique<PlungerSensor>(&m_pininput);
+         map.MapAction(ButtonMapping::Create(m_joyId, 16, 0.3f), m_pininput->GetLeftFlipperActionId()); // Trigger
+         map.MapAction(ButtonMapping::Create(m_joyId, 17, 0.3f), m_pininput->GetRightFlipperActionId());
+         map.MapAction(ButtonMapping::Create(m_joyId, 16, 0.6f), m_pininput->GetStagedLeftFlipperActionId());
+         map.MapAction(ButtonMapping::Create(m_joyId, 17, 0.6f), m_pininput->GetStagedRightFlipperActionId());
+         map.MapAction(ButtonMapping::Create(m_joyId, 12), m_pininput->GetVRViewAdjustActionId()); // Left Thumbstick click (toggle table size & distance adjustment with the sticks; view recentering and controller view centering are not mapped)
+         map.MapAction(ButtonMapping::Create(m_joyId, 13), m_pininput->GetLaunchBallActionId()); // Right Thumbstick click
+         map.MapAction(ButtonMapping::Create(m_joyId, 4), m_pininput->GetLeftMagnaActionId()); // Squeeze
+         map.MapAction(ButtonMapping::Create(m_joyId, 5), m_pininput->GetRightMagnaActionId());
+         map.MapAction(ButtonMapping::Create(m_joyId, 11), m_pininput->GetAddCreditActionId(0)); // Right buttons
+         map.MapAction(ButtonMapping::Create(m_joyId, 10), m_pininput->GetStartActionId());
+         map.MapAction(ButtonMapping::Create(m_joyId, 2), m_pininput->GetOpenInGameUIActionId()); // Left menu button (long press = coin door)
+         map.MapAction(ButtonMapping::Create(m_joyId, 9), m_pininput->GetVRChangeViewActionId()); // Left Y button (toggle table position & angle adjustment with the sticks)
+         map.MapAction(ButtonMapping::Create(m_joyId, 8), m_pininput->GetVRViewAwayActionId()); // Left X button (no direct exit, quitting is done through the in-game UI)
+         map.MapAction(ButtonMapping::Create(m_joyId, 21, -0.9f, true), m_pininput->GetUIDownActionId()); // Left vertical stick
+         map.MapAction(ButtonMapping::Create(m_joyId, 21, 0.9f), m_pininput->GetUIUpActionId());
+         map.MapAction(ButtonMapping::Create(m_joyId, 22, -0.9f, true), m_pininput->GetUILeftActionId()); // Right horizontal stick
+         map.MapAction(ButtonMapping::Create(m_joyId, 22, 0.9f), m_pininput->GetUIRightActionId());
+         std::unique_ptr<PlungerSensor> plunger = std::make_unique<PlungerSensor>(m_pininput);
          plunger->GetPositionSensor()->SetMapping(SensorMapping::Create(m_joyId, 23, SensorMapping::Type::Position)); // Right stick Y
          plunger->GetPositionSensor()->GetMapping().SetScale(-1.f);
          map.MapPlunger(std::move(plunger));
-         std::unique_ptr<VPX::Physics::GamepadNudge> nudge = std::make_unique<VPX::Physics::GamepadNudge>(&m_pininput);
+         std::unique_ptr<VPX::Physics::GamepadNudge> nudge = std::make_unique<VPX::Physics::GamepadNudge>(m_pininput);
          nudge->GetXSensor().SetMapping(SensorMapping::Create(m_joyId, 20, SensorMapping::Type::Position)); // Left stick X
          nudge->GetYSensor().SetMapping(SensorMapping::Create(m_joyId, 21, SensorMapping::Type::Position)); // Left stick Y
          map.MapNudge(std::move(nudge));
       };
-      m_pininput.SetDeviceDefaultMapping(m_joyId, defaultMapping);
+      m_pininput->SetDeviceDefaultMapping(m_joyId, defaultMapping);
    }
 
    ~XRInputHandler() override
@@ -183,6 +210,8 @@ public:
 
    void Update() override
    {
+      if (m_pininput == nullptr)
+         return;
       XrActiveActionSet activeSet { m_actionSet, XR_NULL_PATH };
       XrActionsSyncInfo syncInfo { XR_TYPE_ACTIONS_SYNC_INFO };
       syncInfo.countActiveActionSets = 1;
@@ -208,7 +237,7 @@ public:
             if (state.isActive && state.changedSinceLastSync)
             {
                //PLOGI << "[BTN] " << t.path << " -> " << (state.currentState ? "ON" : "OFF");
-               m_pininput.PushButtonEvent(m_joyId, t.pinInputId, usec() * 1000ULL, state.currentState);
+               m_pininput->PushButtonEvent(m_joyId, t.pinInputId, usec() * 1000ULL, state.currentState);
             }
          }
          else if (t.type == XR_ACTION_TYPE_FLOAT_INPUT)
@@ -233,7 +262,7 @@ public:
             {
                // -1 .. 1 for sticks / 0 (unpressed) .. 1 (pressed) for triggers
                //PLOGI << "[ANA] " << t.path << " -> " << value;
-               m_pininput.PushAxisEvent(m_joyId, t.pinInputId, usec() * 1000ULL, value);
+               m_pininput->PushAxisEvent(m_joyId, t.pinInputId, usec() * 1000ULL, value);
                // Many controllers (like the ones of the Quest) only have an analog grip while actions are mapped to its click
                if (t.squeezeClickId >= 0)
                {
@@ -241,7 +270,7 @@ public:
                   if (pressed != t.squeezed)
                   {
                      t.squeezed = pressed;
-                     m_pininput.PushButtonEvent(m_joyId, static_cast<uint16_t>(t.squeezeClickId), usec() * 1000ULL, pressed);
+                     m_pininput->PushButtonEvent(m_joyId, static_cast<uint16_t>(t.squeezeClickId), usec() * 1000ULL, pressed);
                   }
                }
             }
@@ -337,7 +366,7 @@ public:
 
 private:
 
-   InputManager& m_pininput;
+   InputManager* m_pininput = nullptr;
    XrInstance m_instance;
    XrSession m_session;
    XrActionSet m_actionSet;
