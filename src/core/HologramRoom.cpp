@@ -646,12 +646,19 @@ bool HologramRoom::SaveActiveRoom()
       }
       manifest = *s_activeRoom;
       manifest.machines.clear();
+      const bool inRoomMode = !m_player || m_player->IsRoomMode();
+      std::unordered_set<string> savedFiles;
       for (const Instance& instance : s_instances)
       {
-         if (!instance.model || instance.model->path.empty() || instance.switchingOut)
+         if (!instance.model || instance.model->path.empty())
+            continue;
+         if (instance.switchingOut && !inRoomMode)
+            continue;
+         const string holoFile = instance.model->path.filename().string();
+         if (!savedFiles.insert(lowerCase(holoFile)).second)
             continue;
          PersistentRoom::MachineEntry entry;
-         entry.hologramFile = instance.model->path.filename().string();
+         entry.hologramFile = holoFile;
          entry.tablePath = instance.model->tablePath.string();
          entry.subRoom = instance.subRoom;
          entry.placement = instance.placement;
@@ -669,24 +676,30 @@ bool HologramRoom::SaveActiveRoom()
       std::error_code ec;
       if (std::filesystem::exists(activeHolo, ec))
       {
-         const VRDevice* const vr = m_player->m_vrDevice;
-         const Matrix3D toTracking = vr->GetSpaceToTracking(PartGroupData::SpaceReference::SR_PLAYFIELD);
-         const float centerX = 0.5f * (table->m_left + table->m_right), centerY = 0.5f * (table->m_top + table->m_bottom);
-         const Vertex3Ds center = toTracking.MultiplyVectorNoPerspective({ centerX, centerY, 0.f });
-         const Vertex3Ds right = toTracking.MultiplyVectorNoPerspective({ centerX + 1000.f, centerY, 0.f }) - center;
-         // Use actual table vertical offset so lifted/miniature tables keep their elevation even when LockFeetToGround is enabled
-         const float tableZ = vr->GetSceneOffset().z;
+         const string activeFile = activeHolo.filename().string();
+         const string activeFileLower = lowerCase(activeFile);
+         const bool alreadySaved = std::ranges::any_of(manifest.machines, [&](const PersistentRoom::MachineEntry& e) { return lowerCase(e.hologramFile) == activeFileLower; });
+         if (!alreadySaved)
+         {
+            const VRDevice* const vr = m_player->m_vrDevice;
+            const Matrix3D toTracking = vr->GetSpaceToTracking(PartGroupData::SpaceReference::SR_PLAYFIELD);
+            const float centerX = 0.5f * (table->m_left + table->m_right), centerY = 0.5f * (table->m_top + table->m_bottom);
+            const Vertex3Ds center = toTracking.MultiplyVectorNoPerspective({ centerX, centerY, 0.f });
+            const Vertex3Ds right = toTracking.MultiplyVectorNoPerspective({ centerX + 1000.f, centerY, 0.f }) - center;
+            // Use actual table vertical offset so lifted/miniature tables keep their elevation even when LockFeetToGround is enabled
+            const float tableZ = vr->GetSceneOffset().z;
 
-         PersistentRoom::MachineEntry entry;
-         entry.hologramFile = activeHolo.filename().string();
-         entry.tablePath = table->m_filename.string();
-         entry.subRoom = manifest.IsVirtualArcade() ? ArcadeEnvironment::GetSubRoomAt(center.x * VPUToMeters, center.z * VPUToMeters) : 0;
-         entry.placement.x = -100.f * center.x * VPUToMeters;
-         entry.placement.y = -100.f * center.z * VPUToMeters;
-         entry.placement.yaw = RADTOANG(atan2f(-right.z, right.x));
-         entry.placement.height = tableZ;
-         entry.placement.scale = vr->GetTableScale();
-         manifest.machines.push_back(std::move(entry));
+            PersistentRoom::MachineEntry entry;
+            entry.hologramFile = activeFile;
+            entry.tablePath = table->m_filename.string();
+            entry.subRoom = manifest.IsVirtualArcade() ? ArcadeEnvironment::GetSubRoomAt(center.x * VPUToMeters, center.z * VPUToMeters) : 0;
+            entry.placement.x = -100.f * center.x * VPUToMeters;
+            entry.placement.y = -100.f * center.z * VPUToMeters;
+            entry.placement.yaw = RADTOANG(atan2f(-right.z, right.x));
+            entry.placement.height = tableZ;
+            entry.placement.scale = vr->GetTableScale();
+            manifest.machines.push_back(std::move(entry));
+         }
       }
    }
 
@@ -1208,7 +1221,8 @@ void HologramRoom::Render(Renderer* const renderer)
       handMarkers[1].position = rightPose.position;
       handMarkers[1].orientation[0] = rightPose.orientation.x; handMarkers[1].orientation[1] = rightPose.orientation.y;
       handMarkers[1].orientation[2] = rightPose.orientation.z; handMarkers[1].orientation[3] = rightPose.orientation.w;
-      s_arcadeEnv.RenderSelectionAndControllers(renderer, hasSelection, selCenter, selRadius, handMarkers, true, floorHeight);
+      const bool moveMode = m_player->m_vrDevice->IsViewAdjustMode();
+      s_arcadeEnv.RenderSelectionAndControllers(renderer, hasSelection, selCenter, selRadius, moveMode, handMarkers, true, floorHeight);
    }
 
    if (s_instances.empty())
@@ -1264,17 +1278,17 @@ void HologramRoom::Render(Renderer* const renderer)
       visible.push_back({ &instance, distance, RADTOANG(atan2f(sqrtf(center.x * center.x + center.y * center.y), -center.z)) });
    }
 
-   // Level of detail: the best one is only used for the closest ones which are looked at. When playing, these are not the holograms, so they do not cost much
+   // Level of detail: keep Near/Medium detail across the sub-room so thin cabinet fronts (like coin doors) stay solid
    std::ranges::sort(visible, [](const Visible& a, const Visible& b) { return a.distance < b.distance; });
-   size_t nearCount = 0, budget = 700000;
+   size_t nearCount = 0, budget = 950000;
    for (const Visible& item : visible)
    {
       Hologram::Detail& detail = item.instance->detail;
       const Hologram& hologram = *item.instance->model->hologram;
       // Margins avoid going back and forth between two levels
-      const float nearDistance = detail == Hologram::Near ? 3.f : 2.6f, mediumDistance = detail == Hologram::Far ? 5.f : 5.6f, nearAngle = detail == Hologram::Near ? 50.f : 44.f;
+      const float nearDistance = detail == Hologram::Near ? 4.2f : 3.6f, mediumDistance = detail == Hologram::Far ? 8.5f : 9.2f, nearAngle = detail == Hologram::Near ? 55.f : 48.f;
       const auto fits = [&](const Hologram::Detail wanted) { return hologram.GetTriangleCount(wanted) <= budget; };
-      if (item.distance < nearDistance && item.angle < nearAngle && nearCount < 2 && fits(Hologram::Near))
+      if (item.distance < nearDistance && item.angle < nearAngle && nearCount < 3 && fits(Hologram::Near))
       {
          detail = Hologram::Near;
          nearCount++;
@@ -1399,6 +1413,71 @@ void HologramRoom::Render(Renderer* const renderer)
    renderer->SetSpaceReference(PartGroupData::SpaceReference::SR_PLAYFIELD, true);
 }
 
+bool HologramRoom::IsInsideAnyMachine(const float x, const float z, const float margin)
+{
+   const std::lock_guard lock(s_mutex);
+   for (const Instance& instance : s_instances)
+   {
+      if (instance.switchingOut || !instance.model || !instance.model->hologram)
+         continue;
+      const VRTableGrab::Placement& pl = instance.placement;
+      const Hologram& h = *instance.model->hologram;
+      const float yaw = ANGTORAD(pl.yaw), c = cosf(yaw), s = sinf(yaw);
+      const float dx = x + 0.01f * pl.x, dz = z + 0.01f * pl.y;
+      const float lx = (c * dx - s * dz) / max(pl.scale, 0.1f);
+      const float lz = (s * dx + c * dz) / max(pl.scale, 0.1f);
+      const float m = margin / max(pl.scale, 0.1f);
+      if (lx >= h.m_min[0] - m && lx <= h.m_max[0] + m && lz >= h.m_min[2] - m && lz <= h.m_max[2] + m)
+         return true;
+   }
+   return false;
+}
+
+void HologramRoom::ResolveMachineCollision(const float fromX, const float fromZ, float& toX, float& toZ, const float margin)
+{
+   const std::lock_guard lock(s_mutex);
+   for (const Instance& instance : s_instances)
+   {
+      if (instance.switchingOut || !instance.model || !instance.model->hologram)
+         continue;
+      const VRTableGrab::Placement& pl = instance.placement;
+      const Hologram& h = *instance.model->hologram;
+      const float scale = max(pl.scale, 0.1f);
+      const float yaw = ANGTORAD(pl.yaw), c = cosf(yaw), s = sinf(yaw);
+      const float m = margin / scale;
+      const float minX = h.m_min[0] - m, maxX = h.m_max[0] + m;
+      const float minZ = h.m_min[2] - m, maxZ = h.m_max[2] + m;
+
+      // Transform target into machine's local XZ
+      const float dx = toX + 0.01f * pl.x, dz = toZ + 0.01f * pl.y;
+      float lx = (c * dx - s * dz) / scale;
+      float lz = (s * dx + c * dz) / scale;
+      if (lx <= minX || lx >= maxX || lz <= minZ || lz >= maxZ)
+         continue;
+
+      // Push out along the shallowest penetration axis so player smoothly slides around the cabinet
+      const float penLeft = lx - minX;
+      const float penRight = maxX - lx;
+      const float penBack = lz - minZ;
+      const float penFront = maxZ - lz;
+      const float minPen = min(min(penLeft, penRight), min(penBack, penFront));
+      if (minPen == penLeft)
+         lx = minX;
+      else if (minPen == penRight)
+         lx = maxX;
+      else if (minPen == penBack)
+         lz = minZ;
+      else
+         lz = maxZ;
+
+      // Transform back to world XZ
+      const float wx = (c * lx + s * lz) * scale - 0.01f * pl.x;
+      const float wz = (-s * lx + c * lz) * scale - 0.01f * pl.y;
+      toX = wx;
+      toZ = wz;
+   }
+}
+
 void HologramRoom::UpdateGrab(const bool grabEnabled, const bool allowPointActivate, const bool hasActiveTable, VRTableGrab::Hand hands[2], const VRTableGrab::Hand aimHands[2], const bool triggerHeld[2],
    const Matrix3D& playfieldToTracking, const float tableWidth, const float tableTop, const float tableBottom, const bool hasFloor, const float floor)
 {
@@ -1452,6 +1531,9 @@ void HologramRoom::UpdateGrab(const bool grabEnabled, const bool allowPointActiv
       return enter <= leave ? enter : FLT_MAX;
    };
    const Matrix3D toPlayfield = hasActiveTable ? Matrix3D::MatrixInverse(playfieldToTracking) : Matrix3D::MatrixIdentity();
+   // Single-controller selection: always use the right controller (falling back to left only if right is not tracked)
+   const int selectHand = aimHands[1].holding ? 1 : 0;
+   constexpr float maxActivateDist = 2.3f; // Must be near enough to play to activate with Trigger
    for (int hand = 0; hand < 2; hand++)
    {
       Instance* pointed = nullptr;
@@ -1496,16 +1578,6 @@ void HologramRoom::UpdateGrab(const bool grabEnabled, const bool allowPointActiv
                hitDist = distance;
             }
          }
-
-         // Publish laser beam (prefer whichever hand hits a hologram, or right hand as default pointer)
-         if (!hands[hand].holding && (pointed != nullptr || (!s_pointerHit && (hand == 1 || !s_pointerActive))))
-         {
-            const float rayLen = pointed != nullptr ? clamp(hitDist, 0.25f, 8.f) : 2.8f;
-            s_pointerActive = true;
-            s_pointerHit = (pointed != nullptr);
-            s_pointerOrigin = { p.x, p.y, p.z };
-            s_pointerEnd = { p.x + fx * rayLen, p.y + fy * rayLen, p.z + fz * rayLen };
-         }
       }
       if (grabEnabled)
       {
@@ -1520,17 +1592,25 @@ void HologramRoom::UpdateGrab(const bool grabEnabled, const bool allowPointActiv
       }
       wasHolding[hand] = hands[hand].holding;
 
-      if (pointed && !hands[hand].holding)
+      if (hand == selectHand && pointed && !hands[hand].holding)
       {
          pointed->pointed = true;
          if (pointedIndex >= 0)
             s_selectedIndex = pointedIndex;
          if (allowPointActivate && pointed->model && pointed->model->hologram)
          {
+            const bool closeEnough = hitDist <= maxActivateDist;
             if (s_pointedName.empty())
-               s_pointedName = pointed->model->hologram->m_name;
+               s_pointedName = closeEnough
+                  ? pointed->model->hologram->m_name + " — Pull Trigger to activate"s
+                  : pointed->model->hologram->m_name + " — Walk closer to activate"s;
             if (triggerHeld[hand] && !wasTriggerHeld[hand] && pointedIndex >= 0)
-               s_pendingActivateIndex = pointedIndex;
+            {
+               if (closeEnough)
+                  s_pendingActivateIndex = pointedIndex;
+               else
+                  s_pointedName = "Walk closer to "s + pointed->model->hologram->m_name + " to activate it"s;
+            }
          }
       }
       wasTriggerHeld[hand] = triggerHeld[hand];
@@ -2035,8 +2115,7 @@ void HologramRoom::Update()
       {
          m_lastPointedHint = pointed;
          if (!pointed.empty())
-            m_pointHintNotification = m_player->m_liveUI->PushNotification(
-               std::format("{} — Pull Trigger to activate", pointed), 1800, m_pointHintNotification);
+            m_pointHintNotification = m_player->m_liveUI->PushNotification(pointed, 1800, m_pointHintNotification);
       }
    }
 

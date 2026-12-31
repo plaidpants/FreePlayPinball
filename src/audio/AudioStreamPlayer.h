@@ -14,7 +14,7 @@ class AudioStreamPlayer
 {
 public:
    static std::unique_ptr<AudioStreamPlayer> Create(SDL_AudioDeviceID sdlDevice, int frequency, int channels, bool isFloat);
-   explicit AudioStreamPlayer(SDL_AudioStream* stream);
+   explicit AudioStreamPlayer(SDL_AudioStream* stream, int sourceChannels);
    ~AudioStreamPlayer();
 
    void Enqueue(const uint8_t* buffer, int length);
@@ -32,6 +32,7 @@ private:
 
    SDL_AudioStream* const m_stream = nullptr;
    SDL_AudioSpec m_audioSpec;
+   int m_sourceChannels = 2;
    float m_mainVolume = 1.f;
    float m_streamVolume = 1.f;
    std::shared_ptr<LoudnessLeveler> m_leveler;
@@ -42,6 +43,7 @@ private:
    int m_logCount = 0;
    float m_logPeak = 0.f;
    vector<float> m_levelBuffer;
+   vector<float> m_stereoBuffer;
    vector<int16_t> m_levelBuffer16;
    float m_throttling = 1.f;
    uint64_t m_streamedTotal = 0;

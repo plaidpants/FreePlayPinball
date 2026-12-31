@@ -2494,6 +2494,8 @@ void VRDevice::UpdateArcadeLocomotion(const bool allowed, const XrPosef& rawHead
          float nextX = curX + mx;
          float nextZ = curZ + mz;
          ArcadeEnvironment::ClampWalkable(curX, curZ, nextX, nextZ);
+         HologramRoom::ResolveMachineCollision(curX, curZ, nextX, nextZ, 0.30f);
+         ArcadeEnvironment::ClampWalkable(curX, curZ, nextX, nextZ);
          m_locomotionX += (nextX - curX);
          m_locomotionZ += (nextZ - curZ);
       }
@@ -2536,7 +2538,7 @@ void VRDevice::UpdateArcadeLocomotion(const bool allowed, const XrPosef& rawHead
          const float tHit = clamp((vy + sqrtf(max(disc, 0.f))) / g, 0.05f, 1.45f);
          const float tx = origin.x + fwd.x * v0 * tHit;
          const float tz = origin.z + fwd.z * v0 * tHit;
-         const bool valid = ArcadeEnvironment::IsWalkable(tx, tz);
+         const bool valid = ArcadeEnvironment::IsWalkable(tx, tz) && !HologramRoom::IsInsideAnyMachine(tx, tz, 0.30f);
          const std::lock_guard lock(m_teleportMutex);
          m_teleportArcActive = true;
          m_teleportOrigin = origin;

@@ -13,7 +13,8 @@ std::unique_ptr<AudioStreamPlayer> AudioStreamPlayer::Create(SDL_AudioDeviceID s
    SDL_AudioSpec streamSpec;
    streamSpec.freq = frequency;
    streamSpec.format = isFloat ? SDL_AUDIO_F32 : SDL_AUDIO_S16;
-   streamSpec.channels = channels;
+   // Open mono streams as stereo so VR 3D spatialization can pan mono PinMAME ROMs (like Tron, Diner, PinBot) left/right
+   streamSpec.channels = (channels == 1) ? 2 : channels;
    SDL_AudioSpec deviceSpec;
    SDL_GetAudioDeviceFormat(sdlDevice, &deviceSpec, nullptr);
    SDL_AudioStream* stream = SDL_CreateAudioStream(&streamSpec, &deviceSpec);
@@ -21,7 +22,7 @@ std::unique_ptr<AudioStreamPlayer> AudioStreamPlayer::Create(SDL_AudioDeviceID s
    {
       SDL_BindAudioStream(sdlDevice, stream);
       SDL_ResumeAudioStreamDevice(stream);
-      return std::make_unique<AudioStreamPlayer>(stream);
+      return std::make_unique<AudioStreamPlayer>(stream, channels);
    }
    else
    {
@@ -30,8 +31,9 @@ std::unique_ptr<AudioStreamPlayer> AudioStreamPlayer::Create(SDL_AudioDeviceID s
    }
 }
 
-AudioStreamPlayer::AudioStreamPlayer(SDL_AudioStream* stream)
+AudioStreamPlayer::AudioStreamPlayer(SDL_AudioStream* stream, const int sourceChannels)
    : m_stream(stream)
+   , m_sourceChannels(sourceChannels)
    #ifdef ENABLE_DX9
    , m_startTimestamp(msec())
    #else
@@ -65,11 +67,13 @@ void AudioStreamPlayer::Enqueue(const uint8_t* buffer, int length)
    }
    // Just enqueue, syncing and compensation is done on a regular basis when data is requested for playing
    const bool isFloat = SDL_AUDIO_ISFLOAT(m_audioSpec.format);
-   const int nSamples = length / (isFloat ? static_cast<int>(sizeof(float)) : static_cast<int>(sizeof(int16_t)));
-   float gLL = 1.f, gLR = 0.f, gRL = 0.f, gRR = 1.f, monoGain = 1.f;
-   const bool spatialStereo = (m_audioSpec.channels == 2) && VRSpatialAudio::ComputeBackglassMatrix(gLL, gLR, gRL, gRR);
-   const bool spatialMono = (!spatialStereo && m_audioSpec.channels == 1) && VRSpatialAudio::ComputeBackglassMonoGain(monoGain);
-   if ((m_leveler || spatialStereo || spatialMono) && nSamples > 0)
+   const int sampleBytes = isFloat ? static_cast<int>(sizeof(float)) : static_cast<int>(sizeof(int16_t));
+   const int nSamples = length / sampleBytes;
+   const bool upmixMono = (m_sourceChannels == 1 && m_audioSpec.channels == 2);
+   float gLL = 1.f, gLR = 0.f, gRL = 0.f, gRR = 1.f, monoL = 0.7071f, monoR = 0.7071f;
+   const bool spatialStereo = (!upmixMono && m_audioSpec.channels == 2) && VRSpatialAudio::ComputeBackglassMatrix(gLL, gLR, gRL, gRR);
+   const bool spatialMono = upmixMono && VRSpatialAudio::ComputeBackglassMonoGains(monoL, monoR);
+   if ((m_leveler || upmixMono || spatialStereo) && nSamples > 0)
    {
       m_levelBuffer.resize(nSamples);
       if (isFloat)
@@ -82,10 +86,26 @@ void AudioStreamPlayer::Enqueue(const uint8_t* buffer, int length)
       }
       if (m_leveler)
       {
-         m_leveler->Process(m_levelBuffer.data(), nSamples / m_audioSpec.channels, m_audioSpec.channels, m_audioSpec.freq, m_userGain);
+         m_leveler->Process(m_levelBuffer.data(), nSamples / m_sourceChannels, m_sourceChannels, m_audioSpec.freq, m_userGain);
          LogState(nSamples);
       }
-      if (spatialStereo)
+      const float* outFloat = m_levelBuffer.data();
+      int outSamples = nSamples;
+      if (upmixMono)
+      {
+         outSamples = nSamples * 2;
+         m_stereoBuffer.resize(outSamples);
+         const float gL = spatialMono ? monoL : 1.f;
+         const float gR = spatialMono ? monoR : 1.f;
+         for (int i = 0; i < nSamples; ++i)
+         {
+            const float s = m_levelBuffer[i];
+            m_stereoBuffer[i * 2] = s * gL;
+            m_stereoBuffer[i * 2 + 1] = s * gR;
+         }
+         outFloat = m_stereoBuffer.data();
+      }
+      else if (spatialStereo)
       {
          for (int i = 0; i + 1 < nSamples; i += 2)
          {
@@ -94,24 +114,23 @@ void AudioStreamPlayer::Enqueue(const uint8_t* buffer, int length)
             m_levelBuffer[i + 1] = gLR * inL + gRR * inR;
          }
       }
-      else if (spatialMono)
-      {
-         for (int i = 0; i < nSamples; ++i)
-            m_levelBuffer[i] *= monoGain;
-      }
+      const int outBytes = outSamples * sampleBytes;
       if (isFloat)
-         SDL_PutAudioStreamData(m_stream, m_levelBuffer.data(), length);
+         SDL_PutAudioStreamData(m_stream, outFloat, outBytes);
       else
       {
-         m_levelBuffer16.resize(nSamples);
-         for (int i = 0; i < nSamples; ++i)
-            m_levelBuffer16[i] = static_cast<int16_t>(clamp(m_levelBuffer[i] * 32768.f, -32768.f, 32767.f));
-         SDL_PutAudioStreamData(m_stream, m_levelBuffer16.data(), length);
+         m_levelBuffer16.resize(outSamples);
+         for (int i = 0; i < outSamples; ++i)
+            m_levelBuffer16[i] = static_cast<int16_t>(clamp(outFloat[i] * 32768.f, -32768.f, 32767.f));
+         SDL_PutAudioStreamData(m_stream, m_levelBuffer16.data(), outBytes);
       }
+      m_streamedTotal += outBytes;
    }
    else
+   {
       SDL_PutAudioStreamData(m_stream, buffer, length);
-   m_streamedTotal += length;
+      m_streamedTotal += length;
+   }
 }
 
 // Regular summary, to find why a source is not heard

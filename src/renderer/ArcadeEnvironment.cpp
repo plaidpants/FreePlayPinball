@@ -196,8 +196,28 @@ void ArcadeEnvironment::ClampWalkable(const float fromX, const float fromZ, floa
       toX = fromX;
       return;
    }
-   toX = fromX;
-   toZ = fromZ;
+   // If the player physically leaned into the wall margin, project onto the current room's walkable box
+   // (while still allowing passage through doorways) so smooth motion slides freely instead of getting stuck
+   const bool inDoor01 = (fromZ >= kDoor01MinZ + margin && fromZ <= kDoor01MaxZ - margin && fabsf(fromX - 3.5f) <= margin + 0.35f);
+   const bool inDoor12 = (fromX >= kDoor12MinX + margin && fromX <= kDoor12MaxX - margin && fabsf(fromZ - 2.2f) <= margin + 0.35f);
+   if (inDoor01)
+   {
+      toZ = clamp(toZ, kDoor01MinZ + margin, kDoor01MaxZ - margin);
+      if (IsWalkable(toX, toZ, margin))
+         return;
+   }
+   if (inDoor12)
+   {
+      toX = clamp(toX, kDoor12MinX + margin, kDoor12MaxX - margin);
+      if (IsWalkable(toX, toZ, margin))
+         return;
+   }
+   const RoomBounds& r = kRooms[GetSubRoomAt(fromX, fromZ)];
+   const float clampedX = clamp(toX, r.minX + margin, r.maxX - margin);
+   const float clampedZ = clamp(toZ, r.minZ + margin, r.maxZ - margin);
+   // Don't snap the player violently sideways if they're leaning; only apply the slide along the free axis
+   toX = (toX < r.minX + margin || toX > r.maxX - margin) ? ((clampedX - fromX) * (toX - fromX) > 0.f ? clampedX : fromX) : toX;
+   toZ = (toZ < r.minZ + margin || toZ > r.maxZ - margin) ? ((clampedZ - fromZ) * (toZ - fromZ) > 0.f ? clampedZ : fromZ) : toZ;
 }
 
 void ArcadeEnvironment::Release()
@@ -760,7 +780,7 @@ void ArcadeEnvironment::RenderTeleportArc(Renderer* const renderer, const Vertex
 }
 
 void ArcadeEnvironment::RenderSelectionAndControllers(Renderer* const renderer, const bool hasSelection, const Vertex3Ds& selCenter, const float selRadius,
-   const HandMarker hands[2], const bool showHands, const float floorHeightCm)
+   const bool moveMode, const HandMarker hands[2], const bool showHands, const float floorHeightCm)
 {
    if (!hasSelection && !showHands)
       return;
@@ -776,7 +796,7 @@ void ArcadeEnvironment::RenderSelectionAndControllers(Renderer* const renderer, 
       const float floorY = 0.01f * floorHeightCm + 0.02f;
       const float rIn = max(0.35f, selRadius);
       const float rOut = rIn + 0.07f;
-      const float ringU = 0.625f; // Bright gold selection halo around the base of the selected machine
+      const float ringU = moveMode ? 0.125f : 0.625f; // Bright cyan in Move Mode, bright gold in normal selection
       constexpr int segs = 32;
       for (int i = 0; i < segs; i++)
       {

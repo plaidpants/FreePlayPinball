@@ -86,6 +86,8 @@ public:
    void SetKeepGpuResources(bool keep) { m_keepGpuResources = keep; }
    static void PlaceAllOnFloor(float floorHeight);
    static bool ConsumePendingTablePlacement(VRTableGrab::Placement& placement);
+   static bool IsInsideAnyMachine(float x, float z, float margin = 0.30f);
+   static void ResolveMachineCollision(float fromX, float fromZ, float& toX, float& toZ, float margin = 0.30f);
 
    void Update(); // Called for each frame by the logic thread
    void Render(Renderer* renderer); // Called while the scene is prepared

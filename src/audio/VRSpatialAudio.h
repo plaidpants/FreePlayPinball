@@ -67,7 +67,7 @@ public:
       return true;
    }
 
-   static bool ComputeBackglassMonoGain(float& outGain)
+   static bool ComputeBackglassMonoGains(float& outLeft, float& outRight)
    {
       const Frame& f = Frames()[s_index.load(std::memory_order_acquire)];
       if (!f.active)
@@ -77,8 +77,15 @@ public:
          0.5f * (f.bgLeft[1] + f.bgRight[1]),
          0.5f * (f.bgLeft[2] + f.bgRight[2])
       };
+      ComputePointGains(f, mid, outLeft, outRight);
+      return true;
+   }
+
+   static bool ComputeBackglassMonoGain(float& outGain)
+   {
       float l = 0.f, r = 0.f;
-      ComputePointGains(f, mid, l, r);
+      if (!ComputeBackglassMonoGains(l, r))
+         return false;
       outGain = 0.7071f * (l + r);
       return true;
    }

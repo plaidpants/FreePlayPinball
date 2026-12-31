@@ -1244,6 +1244,10 @@ Player::Player(PinTable *const table, const PlayMode playMode)
       // Try to load all image concurrently. Note that this dramatically increases the amount of temporary memory needed, especially if Max Texture Dimension is set (as then all the additional conversion/rescale mem is also needed 'in parallel')
       #ifdef ENABLE_BGFX
       m_renderer->m_renderDevice->m_frameMutex.unlock();
+      #ifdef ENABLE_XR
+      if (reusedRenderDevice != nullptr && IsVR())
+         reusedRenderDevice->ExitVRStandby();
+      #endif
       #endif
       ThreadPool pool(g_app->GetLogicalNumberOfProcessors());
       for (auto image : m_ptable->m_vimage)
@@ -1263,6 +1267,10 @@ Player::Player(PinTable *const table, const PlayMode playMode)
       }
       pool.wait_until_empty();
       pool.wait_until_nothing_in_flight();
+      #if defined(ENABLE_XR) && defined(ENABLE_BGFX)
+      if (reusedRenderDevice != nullptr && IsVR())
+         reusedRenderDevice->EnterVRStandby();
+      #endif
       LockFrameMutex();
 
       // Due to multithreaded loading and pre-allocation, check if some images could not be loaded, and perform a retry since more memory is available now

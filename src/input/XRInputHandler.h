@@ -221,6 +221,8 @@ public:
       const bool gameplayAllowed = m_gameplayInputEnabled.load() || m_uiOpen.load();
       const bool gameplayJustDisabled = m_wasGameplayAllowed && !gameplayAllowed;
       m_wasGameplayAllowed = gameplayAllowed;
+      if (gameplayJustDisabled)
+         PlayRumble(0.f, 0.f, 0, false, false);
 
       for (auto& t : m_trackers)
       {
@@ -349,7 +351,7 @@ public:
 
    void PlayRumble(const float lowFrequencySpeed, const float highFrequencySpeed, const int ms_duration, const bool kickLow, const bool kickHigh) override
    {
-      const float amplitude = saturate(max(lowFrequencySpeed, highFrequencySpeed));
+      const float amplitude = m_gameplayInputEnabled.load() ? saturate(max(lowFrequencySpeed, highFrequencySpeed)) : 0.f;
       if (amplitude <= 0.f || ms_duration <= 0)
       {
          for (XrAction action : m_hapticActions)

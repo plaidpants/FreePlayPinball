@@ -50,7 +50,7 @@ public:
       float orientation[4] = { 0.f, 0.f, 0.f, 1.f };
    };
    void RenderSelectionAndControllers(Renderer* renderer, bool hasSelection, const Vertex3Ds& selCenter, float selRadius,
-      const HandMarker hands[2], bool showHands, float floorHeightCm);
+      bool moveMode, const HandMarker hands[2], bool showHands, float floorHeightCm);
 
 private:
    void EnsureResources(Renderer* renderer);
