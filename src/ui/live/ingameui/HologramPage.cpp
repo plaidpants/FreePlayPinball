@@ -6,6 +6,7 @@
 #ifdef ENABLE_XR
 
 #include "core/HologramRoom.h"
+#include "renderer/VRDevice.h"
 #include "ui/live/LiveUI.h"
 
 namespace VPX::InGameUI
