@@ -553,9 +553,11 @@ bool HologramRoom::LoadPersistentRoom(const string& roomId)
 
       Instance inst;
       inst.model = std::move(model);
-      inst.subRoom = entry.subRoom;
       inst.placement = entry.placement;
       inst.placement.height = floorHeight + entry.placement.height;
+      inst.subRoom = manifest->IsVirtualArcade()
+         ? ArcadeEnvironment::GetSubRoomAt(-0.01f * inst.placement.x, -0.01f * inst.placement.y)
+         : 0;
       newInstances.push_back(std::move(inst));
    }
 
@@ -569,15 +571,21 @@ bool HologramRoom::LoadPersistentRoom(const string& roomId)
       s_roomDirty = false;
    }
 
-   // Set VR passthrough according to room type (MR = passthrough on, Arcade = passthrough off),
+   // Set VR passthrough according to room type (MR = passthrough on, Arcade = fully shut down passthrough to reclaim Quest CPU/GPU 4/4!),
    // reset locomotion to Room 0 entrance, and hide any per-table embedded VR room so the Holodeck is shown instead
    if (m_player)
    {
+      const bool isMr = manifest->IsMixedReality();
       m_player->m_vrHideRoom = true;
       if (m_player->m_renderer)
-         m_player->m_renderer->m_vrApplyColorKey = manifest->IsMixedReality();
+         m_player->m_renderer->m_vrApplyColorKey = isMr;
       if (m_player->m_vrDevice)
+      {
+         m_player->m_vrDevice->SetPassthroughEnabled(isMr);
+         const bool wantOcclusion = isMr && m_player->m_ptable && m_player->m_ptable->m_settings.GetPlayerVR_RealOcclusion();
+         m_player->m_vrDevice->SetRealOcclusionEnabled(wantOcclusion);
          m_player->m_vrDevice->ResetLocomotion();
+      }
    }
 
    PLOGI << std::format("Loaded persistent room '{}' ({}, type={}): {} hologram(s)",
@@ -914,6 +922,9 @@ bool HologramRoom::SwitchTo(const size_t instanceIndex)
          Instance& outgoingInstance = s_instances.emplace_back();
          outgoingInstance.model = std::move(outgoingModel);
          outgoingInstance.placement = currentPlacement;
+         outgoingInstance.subRoom = (s_activeRoom.has_value() && s_activeRoom->IsVirtualArcade())
+            ? ArcadeEnvironment::GetSubRoomAt(-0.01f * currentPlacement.x, -0.01f * currentPlacement.y)
+            : 0;
       }
       s_pendingTablePlacement = pendingPlacement;
       s_hasPendingTablePlacement = true;
@@ -987,6 +998,9 @@ bool HologramRoom::DeactivateActiveTable()
       Instance& outgoingInstance = s_instances.emplace_back();
       outgoingInstance.model = std::move(outgoingModel);
       outgoingInstance.placement = currentPlacement;
+      outgoingInstance.subRoom = (s_activeRoom.has_value() && s_activeRoom->IsVirtualArcade())
+         ? ArcadeEnvironment::GetSubRoomAt(-0.01f * currentPlacement.x, -0.01f * currentPlacement.y)
+         : 0;
    }
 
    s_roomDirty = true;
@@ -1140,41 +1154,61 @@ void HologramRoom::Render(Renderer* const renderer)
    renderer->SetTrackingReference();
 
    const float floorHeight = m_player->m_vrDevice->GetRoomFloorHeight();
+   const bool inPlayZone = !m_player->IsRoomMode() && m_player->m_vrDevice->IsInPlayZone();
    int viewerSubRoom = 0;
+   bool teleportActive = false;
    if (isArcade)
    {
       s_arcadeEnv.Render(renderer, floorHeight);
       Vertex3Ds tpOrigin, tpTarget;
       float tpFacingYaw = 0.f;
       bool tpValid = false;
-      if (m_player->m_vrDevice->GetTeleportArc(tpOrigin, tpTarget, tpFacingYaw, tpValid))
+      if (!inPlayZone && m_player->m_vrDevice->GetTeleportArc(tpOrigin, tpTarget, tpFacingYaw, tpValid))
+      {
+         teleportActive = true;
          s_arcadeEnv.RenderTeleportArc(renderer, tpOrigin, tpTarget, tpFacingYaw, tpValid, floorHeight);
+      }
       const Vertex3Ds headPos = m_player->m_vrDevice->GetWorldHeadPosition();
       viewerSubRoom = ArcadeEnvironment::GetSubRoomAt(headPos.x, headPos.z);
    }
 
-   // Render laser pointer beam + bright floor selection halo around pointed/selected hologram (in both MR and Arcade)
+   // Render gold floor selection halo + compact 3D controller models ONLY when not playing
+   // (and suppress selection ring while actively aiming the teleport arc so only one visual is active)
+   if (!inPlayZone)
    {
       bool hasSelection = false;
       Vertex3Ds selCenter { 0.f, 0.f, 0.f };
       float selRadius = 0.55f;
-      const Instance* selInst = nullptr;
-      for (const Instance& inst : s_instances)
-         if (inst.pointed && !inst.switchingOut)
-         {
-            selInst = &inst;
-            break;
-         }
-      if (!selInst && s_selectedIndex >= 0 && static_cast<size_t>(s_selectedIndex) < s_instances.size() && !s_instances[s_selectedIndex].switchingOut)
-         selInst = &s_instances[s_selectedIndex];
-      if (selInst && (!isArcade || ArcadeEnvironment::IsSubRoomVisible(viewerSubRoom, selInst->subRoom)))
+      if (!teleportActive)
       {
-         hasSelection = true;
-         selCenter = { -0.01f * selInst->placement.x, 0.f, -0.01f * selInst->placement.y };
-         selRadius = max(0.35f, 0.62f * selInst->placement.scale);
+         const Instance* selInst = nullptr;
+         for (const Instance& inst : s_instances)
+            if (inst.pointed && !inst.switchingOut)
+            {
+               selInst = &inst;
+               break;
+            }
+         if (!selInst && s_selectedIndex >= 0 && static_cast<size_t>(s_selectedIndex) < s_instances.size() && !s_instances[s_selectedIndex].switchingOut)
+            selInst = &s_instances[s_selectedIndex];
+         if (selInst && (!isArcade || ArcadeEnvironment::IsSubRoomVisible(viewerSubRoom, selInst->subRoom)))
+         {
+            hasSelection = true;
+            selCenter = { -0.01f * selInst->placement.x, 0.f, -0.01f * selInst->placement.y };
+            selRadius = max(0.35f, 0.62f * selInst->placement.scale);
+         }
       }
-      if (s_pointerActive || hasSelection)
-         s_arcadeEnv.RenderPointerAndSelection(renderer, s_pointerOrigin, s_pointerEnd, s_pointerActive, s_pointerHit, hasSelection, selCenter, selRadius, floorHeight);
+      VRDevice::ControllerPose leftPose, rightPose;
+      m_player->m_vrDevice->GetControllerPoses(leftPose, rightPose);
+      ArcadeEnvironment::HandMarker handMarkers[2];
+      handMarkers[0].tracked = leftPose.tracked;
+      handMarkers[0].position = leftPose.position;
+      handMarkers[0].orientation[0] = leftPose.orientation.x; handMarkers[0].orientation[1] = leftPose.orientation.y;
+      handMarkers[0].orientation[2] = leftPose.orientation.z; handMarkers[0].orientation[3] = leftPose.orientation.w;
+      handMarkers[1].tracked = rightPose.tracked;
+      handMarkers[1].position = rightPose.position;
+      handMarkers[1].orientation[0] = rightPose.orientation.x; handMarkers[1].orientation[1] = rightPose.orientation.y;
+      handMarkers[1].orientation[2] = rightPose.orientation.z; handMarkers[1].orientation[3] = rightPose.orientation.w;
+      s_arcadeEnv.RenderSelectionAndControllers(renderer, hasSelection, selCenter, selRadius, handMarkers, true, floorHeight);
    }
 
    if (s_instances.empty())

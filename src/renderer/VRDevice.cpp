@@ -901,7 +901,11 @@ void VRDevice::CreateSession()
 
    // Passthrough (Meta Quest MR feature) only exists while mixed reality is on, see UpdatePassthrough
    m_passthroughAvailable = m_passthroughExtensionSupported && g_pplayer;
-   m_passthroughEnabled = m_passthroughAvailable && g_pplayer->m_ptable->m_settings.GetPlayerVR_UsePassthroughColor();
+   const std::optional<PersistentRoom::Manifest> activeRoom = HologramRoom::GetActiveRoom();
+   const bool wantPassthrough = activeRoom.has_value()
+      ? activeRoom->IsMixedReality()
+      : g_pplayer->m_ptable->m_settings.GetPlayerVR_UsePassthroughColor();
+   m_passthroughEnabled = m_passthroughAvailable && wantPassthrough;
    SetRealOcclusionEnabled(m_passthroughEnabled && g_pplayer->m_ptable->m_settings.GetPlayerVR_RealOcclusion());
 
    // Fill out an XrReferenceSpaceCreateInfo structure and create a reference XrSpace, specifying an identity pose as the origin and a stage space, defaulting to a local space.
@@ -1050,7 +1054,11 @@ void VRDevice::OnTableSwitched(const PinTable* const table)
       bounds.clear();
    }
    m_sceneSize = (sceneMax - sceneMin).Length();
-   m_passthroughEnabled = m_passthroughAvailable && table->m_settings.GetPlayerVR_UsePassthroughColor();
+   const std::optional<PersistentRoom::Manifest> activeRoom = HologramRoom::GetActiveRoom();
+   const bool wantPassthrough = activeRoom.has_value()
+      ? activeRoom->IsMixedReality()
+      : table->m_settings.GetPlayerVR_UsePassthroughColor();
+   m_passthroughEnabled = m_passthroughAvailable && wantPassthrough;
    SetRealOcclusionEnabled(m_passthroughEnabled && table->m_settings.GetPlayerVR_RealOcclusion());
    m_viewAdjustMode = ViewAdjustMode::None;
    m_grabEnabled = false;

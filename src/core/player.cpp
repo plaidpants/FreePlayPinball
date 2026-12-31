@@ -940,8 +940,6 @@ Player::Player(PinTable *const table, const PlayMode playMode)
       if (HologramRoom::GetActiveRoom().has_value())
          m_vrHideRoom = true;
    }
-   if (reusedRenderDevice != nullptr)
-      reusedRenderDevice->ExitVRStandby();
    #endif
 
    m_tblMirrorEnabled = m_ptable->m_settings.GetPlayer_Mirror();
@@ -1427,6 +1425,11 @@ Player::Player(PinTable *const table, const PlayMode playMode)
    }
 
    m_progressDialog.SetProgress("Starting..."s, 100);
+
+   #if defined(ENABLE_XR) && defined(ENABLE_BGFX)
+   if (reusedRenderDevice != nullptr)
+      reusedRenderDevice->ExitVRStandby();
+   #endif
 
    if (m_renderer->IsUsingStaticPrepass())
    {

@@ -42,9 +42,15 @@ public:
    // Optional teleport arc + landing ring + orientation arrow preview (in tracking/world space, meters)
    void RenderTeleportArc(Renderer* renderer, const Vertex3Ds& origin, const Vertex3Ds& target, float facingYawRad, bool valid, float floorHeightCm);
 
-   // Controller laser pointer beam + bright floor selection ring around pointed/selected hologram
-   void RenderPointerAndSelection(Renderer* renderer, const Vertex3Ds& rayOrigin, const Vertex3Ds& rayEnd, bool rayActive, bool rayHit,
-      bool hasSelection, const Vertex3Ds& selCenter, float selRadius, float floorHeightCm);
+   // Bright floor selection ring around pointed/selected hologram + compact 3D controller models (hidden when playing)
+   struct HandMarker
+   {
+      bool tracked = false;
+      Vertex3Ds position { 0.f, 0.f, 0.f };
+      float orientation[4] = { 0.f, 0.f, 0.f, 1.f };
+   };
+   void RenderSelectionAndControllers(Renderer* renderer, bool hasSelection, const Vertex3Ds& selCenter, float selRadius,
+      const HandMarker hands[2], bool showHands, float floorHeightCm);
 
 private:
    void EnsureResources(Renderer* renderer);

@@ -232,6 +232,7 @@ public:
    bool ToggleWalkMode() { const bool next = !m_walkModeOverride.load(); m_walkModeOverride = next; return next; }
    bool IsWalkMode() const { return m_walkModeOverride.load(); }
    void SetWalkMode(bool walk) { m_walkModeOverride = walk; }
+   bool IsInPlayZone() const { return m_inPlayZone; }
    Vertex3Ds GetWorldHeadPosition() const { return m_uiHead.m_position; }
    bool GetTeleportArc(Vertex3Ds& origin, Vertex3Ds& target, float& facingYawRad, bool& valid) const;
 

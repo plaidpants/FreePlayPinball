@@ -751,18 +751,18 @@ void ArcadeEnvironment::RenderTeleportArc(Renderer* const renderer, const Vertex
    rd->ResetRenderState();
    rd->SetRenderState(RenderState::CULLMODE, RenderState::CULL_NONE);
    rd->SetRenderState(RenderState::ZENABLE, RenderState::RS_TRUE);
-   rd->SetRenderState(RenderState::ZWRITEENABLE, RenderState::RS_FALSE);
+   rd->SetRenderState(RenderState::ZWRITEENABLE, RenderState::RS_TRUE);
    shader->SetTechnique(ShaderTechnique::unshaded_with_texture);
    shader->SetVector(ShaderUniform::staticColor_Alpha, 2.2f, 2.2f, 2.2f, 1.f);
    shader->SetTexture(ShaderUniform::tex_base_color, m_neonTex.get(), false, SamplerFilter::SF_BILINEAR, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP);
    static constexpr Vertex3Ds zero { 0.f, 0.f, 0.f };
-   rd->DrawMesh(shader, false, zero, -19960.f, m_teleportMesh, RenderDevice::TRIANGLELIST, 0, m_teleportMesh->m_ib->m_count);
+   rd->DrawMesh(shader, false, zero, -5000.f, m_teleportMesh, RenderDevice::TRIANGLELIST, 0, m_teleportMesh->m_ib->m_count);
 }
 
-void ArcadeEnvironment::RenderPointerAndSelection(Renderer* const renderer, const Vertex3Ds& rayOrigin, const Vertex3Ds& rayEnd, const bool rayActive, const bool rayHit,
-   const bool hasSelection, const Vertex3Ds& selCenter, const float selRadius, const float floorHeightCm)
+void ArcadeEnvironment::RenderSelectionAndControllers(Renderer* const renderer, const bool hasSelection, const Vertex3Ds& selCenter, const float selRadius,
+   const HandMarker hands[2], const bool showHands, const float floorHeightCm)
 {
-   if (!rayActive && !hasSelection)
+   if (!hasSelection && !showHands)
       return;
    BuildTextures();
    RenderDevice* const rd = renderer->m_renderDevice;
@@ -771,32 +771,6 @@ void ArcadeEnvironment::RenderPointerAndSelection(Renderer* const renderer, cons
       return;
 
    MeshBuilder mb;
-   if (rayActive)
-   {
-      const float dx = rayEnd.x - rayOrigin.x, dy = rayEnd.y - rayOrigin.y, dz = rayEnd.z - rayOrigin.z;
-      const float len = sqrtf(dx * dx + dy * dy + dz * dz);
-      if (len > 0.05f)
-      {
-         const float bandU = rayHit ? 0.125f : 0.875f; // Bright cyan when hitting a machine, soft purple when idle
-         const float halfW = rayHit ? 0.008f : 0.005f;
-         // Crossed ribbon pair so laser is visible from every angle
-         const float horiz = max(hypotf(dx, dz), 0.001f);
-         const float px = -dz / horiz * halfW, pz = dx / horiz * halfW;
-         mb.AddQuad(
-            { rayOrigin.x - px, rayOrigin.y, rayOrigin.z - pz },
-            { rayOrigin.x + px, rayOrigin.y, rayOrigin.z + pz },
-            { rayEnd.x + px, rayEnd.y, rayEnd.z + pz },
-            { rayEnd.x - px, rayEnd.y, rayEnd.z - pz },
-            { 0.f, 1.f, 0.f }, bandU, 0.25f, bandU, 0.75f);
-         mb.AddQuad(
-            { rayOrigin.x, rayOrigin.y - halfW, rayOrigin.z },
-            { rayOrigin.x, rayOrigin.y + halfW, rayOrigin.z },
-            { rayEnd.x, rayEnd.y + halfW, rayEnd.z },
-            { rayEnd.x, rayEnd.y - halfW, rayEnd.z },
-            { 1.f, 0.f, 0.f }, bandU, 0.25f, bandU, 0.75f);
-      }
-   }
-
    if (hasSelection)
    {
       const float floorY = 0.01f * floorHeightCm + 0.02f;
@@ -818,6 +792,47 @@ void ArcadeEnvironment::RenderPointerAndSelection(Renderer* const renderer, cons
       }
    }
 
+   if (showHands)
+   {
+      // Compact 3D controller markers (handle + glowing neon pointer tip) so hands are visible in Browse/Walk/Move mode
+      for (int h = 0; h < 2; h++)
+      {
+         if (!hands[h].tracked)
+            continue;
+         const Vertex3Ds& p = hands[h].position;
+         const float* const q = hands[h].orientation;
+         // Orthonormal basis from quaternion q
+         const Vertex3Ds right { 1.f - 2.f * (q[1] * q[1] + q[2] * q[2]), 2.f * (q[0] * q[1] + q[3] * q[2]), 2.f * (q[0] * q[2] - q[3] * q[1]) };
+         const Vertex3Ds up    { 2.f * (q[0] * q[1] - q[3] * q[2]), 1.f - 2.f * (q[0] * q[0] + q[2] * q[2]), 2.f * (q[1] * q[2] + q[3] * q[0]) };
+         const Vertex3Ds fwd   { -2.f * (q[0] * q[2] + q[3] * q[1]), -2.f * (q[1] * q[2] - q[3] * q[0]), 2.f * (q[0] * q[0] + q[1] * q[1]) - 1.f };
+
+         auto pt = [&](const float x, const float y, const float z) -> Vertex3Ds
+         {
+            return {
+               p.x + right.x * x + up.x * y + fwd.x * z,
+               p.y + right.y * x + up.y * y + fwd.y * z,
+               p.z + right.z * x + up.z * y + fwd.z * z
+            };
+         };
+         auto addBox = [&](const float x0, const float x1, const float y0, const float y1, const float z0, const float z1, const float u)
+         {
+            const Vertex3Ds c000 = pt(x0, y0, z0), c100 = pt(x1, y0, z0), c110 = pt(x1, y1, z0), c010 = pt(x0, y1, z0);
+            const Vertex3Ds c001 = pt(x0, y0, z1), c101 = pt(x1, y0, z1), c111 = pt(x1, y1, z1), c011 = pt(x0, y1, z1);
+            mb.AddQuad(c000, c100, c110, c010, { 0.f, 0.f, -1.f }, u, 0.25f, u, 0.75f);
+            mb.AddQuad(c101, c001, c011, c111, { 0.f, 0.f,  1.f }, u, 0.25f, u, 0.75f);
+            mb.AddQuad(c001, c000, c010, c011, { -1.f, 0.f, 0.f }, u, 0.25f, u, 0.75f);
+            mb.AddQuad(c100, c101, c111, c110, {  1.f, 0.f, 0.f }, u, 0.25f, u, 0.75f);
+            mb.AddQuad(c010, c110, c111, c011, { 0.f,  1.f, 0.f }, u, 0.25f, u, 0.75f);
+            mb.AddQuad(c001, c101, c100, c000, { 0.f, -1.f, 0.f }, u, 0.25f, u, 0.75f);
+         };
+         const float bodyU = 0.875f; // Deep purple controller body
+         const float tipU = (h == 1) ? 0.125f : 0.375f; // Cyan tip on right hand, magenta on left hand
+         // Controller body + forward-pointing tip
+         addBox(-0.020f, 0.020f, -0.020f, 0.020f, -0.065f, 0.035f, bodyU);
+         addBox(-0.011f, 0.011f, -0.011f, 0.011f,  0.035f, 0.085f, tipU);
+      }
+   }
+
    if (mb.indices.empty())
       return;
    m_pointerMesh = mb.Build(rd, "Arcade.Pointer"s);
@@ -830,12 +845,12 @@ void ArcadeEnvironment::RenderPointerAndSelection(Renderer* const renderer, cons
    rd->ResetRenderState();
    rd->SetRenderState(RenderState::CULLMODE, RenderState::CULL_NONE);
    rd->SetRenderState(RenderState::ZENABLE, RenderState::RS_TRUE);
-   rd->SetRenderState(RenderState::ZWRITEENABLE, RenderState::RS_FALSE);
+   rd->SetRenderState(RenderState::ZWRITEENABLE, RenderState::RS_TRUE);
    shader->SetTechnique(ShaderTechnique::unshaded_with_texture);
-   shader->SetVector(ShaderUniform::staticColor_Alpha, 2.2f, 2.2f, 2.2f, 1.f);
+   shader->SetVector(ShaderUniform::staticColor_Alpha, 1.8f, 1.8f, 1.8f, 1.f);
    shader->SetTexture(ShaderUniform::tex_base_color, m_neonTex.get(), false, SamplerFilter::SF_BILINEAR, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP);
    static constexpr Vertex3Ds zero { 0.f, 0.f, 0.f };
-   rd->DrawMesh(shader, false, zero, -19950.f, m_pointerMesh, RenderDevice::TRIANGLELIST, 0, m_pointerMesh->m_ib->m_count);
+   rd->DrawMesh(shader, false, zero, -5000.f, m_pointerMesh, RenderDevice::TRIANGLELIST, 0, m_pointerMesh->m_ib->m_count);
 }
 
 #endif
