@@ -2346,6 +2346,13 @@ float VRDevice::GetStandingLockbarHeight(float scale) const
    return scale * clamp(VPUTOCM(g_pplayer->m_ptable->m_groundToLockbarHeight), 50.f, 150.f); // Do not trust tables which have a wrong value
 }
 
+void VRDevice::MeasureTableFeetNow()
+{
+   m_feetMeasureDelay = 1;
+   UpdateTableFeet();
+   m_feetMeasureDelay = 60; // Re-check after 1s in case scripts toggle cabinet parts lazily
+}
+
 void VRDevice::UpdateTableFeet()
 {
    if (m_feetMeasureDelay == 0 || --m_feetMeasureDelay != 0)

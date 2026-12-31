@@ -159,6 +159,7 @@ public:
    void PlaceOnFloor();
    // Called by the logic thread for each frame, measures where the feet of the table are when needed
    void UpdateTableFeet();
+   void MeasureTableFeetNow();
    bool IsLockFeetToGround() const { return m_lockFeetToGround; }
    void SetLockFeetToGround(bool lock) { m_lockFeetToGround = lock; m_worldDirty = true; }
 

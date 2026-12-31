@@ -3443,6 +3443,38 @@ void Renderer::RenderFrame()
       m_gpu_profiler.Timestamp(GTS_PostProcess);
 }
 
+#if defined(ENABLE_XR) && defined(ENABLE_BGFX)
+bool Renderer::RenderHologramsForLoading()
+{
+   if (m_stereo3D != STEREO_VR || !g_pplayer->m_holograms || HologramRoom::GetCount() == 0)
+      return false;
+
+   SetupShaders();
+   m_renderDevice->SetRenderTarget("Loading Holograms"s, GetMSAABackBufferTexture());
+   m_renderDevice->Clear(clearType::TARGET | clearType::ZBUFFER, 0x00000000);
+   g_pplayer->m_holograms->Render(this);
+
+   if (GetMSAABackBufferTexture() != GetBackBufferTexture())
+   {
+      m_renderDevice->SetRenderTarget("Resolve MSAA"s, GetBackBufferTexture());
+      m_renderDevice->BlitRenderTarget(GetMSAABackBufferTexture(), GetBackBufferTexture(), true, true);
+   }
+
+   RenderTarget* renderedRT = GetBackBufferTexture();
+   UpdateBloom(renderedRT);
+   m_renderDevice->m_outputArea = {};
+   RenderTarget* const output = m_renderDevice->GetOutputBackBuffer();
+   if (m_vrApplyColorKey)
+   {
+      renderedRT = ApplyTonemapping(renderedRT, GetPostProcessRenderTarget1(), ShaderTechnique::COUNT);
+      ApplyStereo(renderedRT, output);
+   }
+   else
+      ApplyTonemapping(renderedRT, output, ShaderTechnique::COUNT);
+   return true;
+}
+#endif
+
 
 ////////////////////////////////////////////////////////////////////////////////
 

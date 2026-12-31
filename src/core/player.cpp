@@ -1286,6 +1286,7 @@ Player::Player(PinTable *const table, const PlayMode playMode)
       Primitive::PrepareSimplifiedMeshes(m_ptable->GetParts());
    }
    #endif
+   uint64_t lastVisualFrame = usec();
    for (auto editable : m_ptable->GetParts())
    {
       if (editable->GetItemType() == ItemTypeEnum::eItemBall)
@@ -1295,6 +1296,12 @@ Player::Player(PinTable *const table, const PlayMode playMode)
 
       if (auto ph = editable->GetIRenderable(); ph)
          ph->RenderSetup(m_renderer.get());
+
+      if (IsVR() && usec() - lastVisualFrame > 14000)
+      {
+         UpdateLoadingScreen("Initializing Visuals..."s);
+         lastVisualFrame = usec();
+      }
    }
 
    if (!IsEditorMode())
@@ -1447,6 +1454,10 @@ Player::Player(PinTable *const table, const PlayMode playMode)
 
    m_physics->StartPhysics();
 
+   #if defined(ENABLE_XR)
+   if (IsVR() && m_vrDevice)
+      m_vrDevice->MeasureTableFeetNow();
+   #endif
    m_isLoading = false;
    #if defined(ENABLE_XR) && defined(ENABLE_BGFX)
    if (m_holograms)
@@ -3001,14 +3012,21 @@ void Player::SubmitLoadingFrame(const string &text, const float progress)
       RenderDevice *const rd = m_renderer->m_renderDevice;
       if (RenderTarget *const output = rd->GetOutputBackBuffer(); output && m_liveUI)
       {
-         rd->m_outputArea = {};
-         rd->SetRenderTarget("Loading"s, output, false);
-         rd->ResetRenderState();
-         rd->Clear(clearType::TARGET | clearType::ZBUFFER, 0x00000000);
+         bool renderedHolograms = false;
          #if defined(ENABLE_XR)
-         if (m_holograms && HologramRoom::GetCount() > 0)
-            m_holograms->Render(m_renderer.get());
+         renderedHolograms = m_renderer->RenderHologramsForLoading();
          #endif
+         if (renderedHolograms)
+         {
+            rd->SetRenderTarget("Loading"s, output, true, true);
+         }
+         else
+         {
+            rd->m_outputArea = {};
+            rd->SetRenderTarget("Loading"s, output, false);
+            rd->ResetRenderState();
+            rd->Clear(clearType::TARGET, 0x00000000);
+         }
          m_liveUI->RenderLoading(text, progress);
       }
       SubmitFrame();

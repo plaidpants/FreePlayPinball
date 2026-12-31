@@ -65,6 +65,9 @@ public:
    ShadeMode GetShadeMode() const { return m_shadeMode; };
 
    void RenderFrame();
+#if defined(ENABLE_XR) && defined(ENABLE_BGFX)
+   bool RenderHologramsForLoading();
+#endif
 
    enum ColorSpace
    {
