@@ -11,7 +11,7 @@
 #include "renderer/Renderer.h"
 #include "renderer/Shader.h"
 #include "renderer/VertexBuffer.h"
-#include "utils/basetexture.h"
+#include "renderer/Texture.h"
 
 #include <cmath>
 
