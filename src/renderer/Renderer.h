@@ -244,6 +244,7 @@ public:
    void SetTrackingReference(); // Space of the headset in VP units (y up), whatever the position of the table. SetSpaceReference must be called with force afterwards
    #endif
    float GetSurfaceLight() const; // Brightness of a white surface facing up which is only lit by the environment
+   std::shared_ptr<BaseTexture> EnvmapPrecalc(const std::shared_ptr<const BaseTexture>& envTex, const unsigned int rad_env_xres, const unsigned int rad_env_yres);
 
 private:
    void RenderItem(IEditable* const renderable, bool isNoBackdrop);
@@ -253,7 +254,6 @@ private:
    void DrawBulbLightBuffer();
    ShaderTechnique GetTonemapWithAntialiasTechnique() const; // Technique doing both in a single pass, COUNT if not available
    bool IsBloomEnabled() const;
-   std::shared_ptr<BaseTexture> EnvmapPrecalc(const std::shared_ptr<const BaseTexture>& envTex, const unsigned int rad_env_xres, const unsigned int rad_env_yres);
 
    // Postprocess passes
    void UpdateAmbientOcclusion(RenderTarget* renderedRT);

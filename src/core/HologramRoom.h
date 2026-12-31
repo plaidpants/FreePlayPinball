@@ -51,6 +51,7 @@ public:
    static void RequestPendingRoomLoad(const string& roomId);
    void ApplyPendingRoomLoad();
    bool LoadPersistentRoom(const string& roomId);
+   bool SwitchHolodeck(const string& roomId);
    bool SaveActiveRoom();
    void SaveActiveRoomIfNeeded();
    static void MarkRoomDirty();
@@ -119,8 +120,12 @@ private:
    static std::optional<PersistentRoom::Manifest> s_activeRoom;
    static string s_pendingRoomLoadId;
    static std::atomic<bool> s_roomDirty;
+   static std::atomic<bool> s_skipSaveOnShutdown;
    static std::atomic<int> s_pendingActivateIndex;
    static string s_pointedName;
+   static std::shared_ptr<class BaseTexture> s_holodeckEnvTex;
+   static std::shared_ptr<class BaseTexture> s_holodeckRadianceTex;
+   static float s_holodeckEnvIrradiance;
 
    enum class State
    {

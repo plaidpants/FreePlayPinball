@@ -67,7 +67,7 @@ void HologramPage::BuildPage()
          [this, room, id = r.id]()
          {
             m_player->m_liveUI->HideUI();
-            room->LoadPersistentRoom(id);
+            room->SwitchHolodeck(id);
             RequestRebuild();
          }));
    }

@@ -937,6 +937,8 @@ Player::Player(PinTable *const table, const PlayMode playMode)
    {
       m_holograms = std::make_unique<HologramRoom>(this);
       m_holograms->ApplyPendingRoomLoad();
+      if (HologramRoom::GetActiveRoom().has_value())
+         m_vrHideRoom = true;
    }
    if (reusedRenderDevice != nullptr)
       reusedRenderDevice->ExitVRStandby();

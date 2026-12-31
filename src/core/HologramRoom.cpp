@@ -47,8 +47,12 @@ VRTableGrab::Placement HologramRoom::s_pendingTablePlacement {};
 std::optional<PersistentRoom::Manifest> HologramRoom::s_activeRoom;
 string HologramRoom::s_pendingRoomLoadId;
 std::atomic<bool> HologramRoom::s_roomDirty = false;
+std::atomic<bool> HologramRoom::s_skipSaveOnShutdown = false;
 std::atomic<int> HologramRoom::s_pendingActivateIndex = -1;
 string HologramRoom::s_pointedName;
+std::shared_ptr<BaseTexture> HologramRoom::s_holodeckEnvTex;
+std::shared_ptr<BaseTexture> HologramRoom::s_holodeckRadianceTex;
+float HologramRoom::s_holodeckEnvIrradiance = 0.22f;
 
 namespace
 {
@@ -436,6 +440,33 @@ bool HologramRoom::LoadPersistentRoom(const string& roomId)
    return true;
 }
 
+bool HologramRoom::SwitchHolodeck(const string& roomId)
+{
+   if (roomId.empty())
+      return false;
+
+   // Save the current Holodeck before leaving it so any active machine stays in its own Holodeck
+   SaveActiveRoomIfNeeded();
+
+   if (m_player && !m_player->IsRoomMode())
+   {
+#ifndef __LIBVPINBALL__
+      return LoadPersistentRoom(roomId);
+#else
+      // Cleanly deactivate the active machine (saving PinMAME high scores) and enter the target Holodeck in Room-Only mode
+      // so the previous Holodeck's active machine does not bleed into the target Holodeck.
+      PLOGI << "Switching Holodeck to '" << roomId << "': cleanly deactivating active machine first";
+      RequestPendingRoomLoad(roomId);
+      s_skipSaveOnShutdown = true;
+      VPinballLib::VPinballLib::Instance().RequestDeactivateToRoom();
+      m_player->SetCloseState(Player::CS_SWITCH_TABLE);
+      return true;
+#endif
+   }
+
+   return LoadPersistentRoom(roomId);
+}
+
 bool HologramRoom::SaveActiveRoom()
 {
    PersistentRoom::Manifest manifest;
@@ -449,7 +480,7 @@ bool HologramRoom::SaveActiveRoom()
          const bool isMr = !m_player || !m_player->m_renderer || m_player->m_renderer->m_vrApplyColorKey;
          const string defaultId = isMr ? "mr_default"s : "arcade_default"s;
          s_activeRoom = PersistentRoom::LoadRoom(defaultId).value_or(
-            PersistentRoom::CreateDefaultManifest(defaultId, isMr ? "Mixed Reality Room"s : "Virtual Arcade"s,
+            PersistentRoom::CreateDefaultManifest(defaultId, isMr ? "Mixed Reality Holodeck"s : "Virtual Arcade Holodeck"s,
                isMr ? PersistentRoom::RoomType::MixedReality : PersistentRoom::RoomType::VirtualArcade));
       }
       manifest = *s_activeRoom;
@@ -482,7 +513,8 @@ bool HologramRoom::SaveActiveRoom()
          const float centerX = 0.5f * (table->m_left + table->m_right), centerY = 0.5f * (table->m_top + table->m_bottom);
          const Vertex3Ds center = toTracking.MultiplyVectorNoPerspective({ centerX, centerY, 0.f });
          const Vertex3Ds right = toTracking.MultiplyVectorNoPerspective({ centerX + 1000.f, centerY, 0.f }) - center;
-         const float tableZ = vr->IsLockFeetToGround() && vr->IsFloorKnown() ? 0.f : vr->GetSceneOffset().z;
+         // Use actual table vertical offset so lifted/miniature tables keep their elevation even when LockFeetToGround is enabled
+         const float tableZ = vr->GetSceneOffset().z;
 
          PersistentRoom::MachineEntry entry;
          entry.hologramFile = activeHolo.filename().string();
@@ -509,6 +541,8 @@ bool HologramRoom::SaveActiveRoom()
 
 void HologramRoom::SaveActiveRoomIfNeeded()
 {
+   if (s_skipSaveOnShutdown.exchange(false))
+      return;
    bool hasRoom = false;
    {
       const std::lock_guard lock(s_mutex);
@@ -684,7 +718,7 @@ bool HologramRoom::SwitchTo(const size_t instanceIndex)
       const float centerX = 0.5f * (table->m_left + table->m_right), centerY = 0.5f * (table->m_top + table->m_bottom);
       const Vertex3Ds center = toTracking.MultiplyVectorNoPerspective({ centerX, centerY, 0.f });
       const Vertex3Ds right = toTracking.MultiplyVectorNoPerspective({ centerX + 1000.f, centerY, 0.f }) - center;
-      const float tableZ = vr->IsLockFeetToGround() && vr->IsFloorKnown() ? 0.f : vr->GetSceneOffset().z;
+      const float tableZ = vr->GetSceneOffset().z;
       currentPlacement.x = -100.f * center.x * VPUToMeters;
       currentPlacement.y = -100.f * center.z * VPUToMeters;
       currentPlacement.yaw = RADTOANG(atan2f(-right.z, right.x));
@@ -770,7 +804,7 @@ bool HologramRoom::DeactivateActiveTable()
       const Vertex3Ds center = toTracking.MultiplyVectorNoPerspective({ centerX, centerY, 0.f });
       const Vertex3Ds right = toTracking.MultiplyVectorNoPerspective({ centerX + 1000.f, centerY, 0.f }) - center;
       const float oldFloor = vr->GetRoomFloorHeight();
-      const float tableZ = vr->IsLockFeetToGround() && vr->IsFloorKnown() ? 0.f : vr->GetSceneOffset().z;
+      const float tableZ = vr->GetSceneOffset().z;
 
       VRTableGrab::Placement currentPlacement {};
       currentPlacement.x = -100.f * center.x * VPUToMeters;
@@ -1000,10 +1034,41 @@ void HologramRoom::Render(Renderer* const renderer)
    }
 
    std::ranges::reverse(visible); // Transparent parts are drawn from the furthest
-   const std::shared_ptr<Sampler> environment = renderer->GetEnvironment();
-   const float surfaceLight = renderer->GetSurfaceLight(), envScale = renderer->GetEnvironmentScale();
-   const std::shared_ptr<Sampler> radiance = renderer->GetEnvironmentRadiance();
-   const float otherLight = max(0.f, surfaceLight - envScale * renderer->GetEnvironmentIrradiance()); // Lamps above the table
+   // Standardized Holodeck lighting so holograms look identical regardless of which table is active or loading
+   if (!s_holodeckEnvTex)
+   {
+      s_holodeckEnvTex = std::shared_ptr<BaseTexture>(BaseTexture::CreateFromFile(g_app->m_fileLocator.GetAppPath(FileLocator::AppSubFolder::Assets, "EnvMap.webp")));
+      if (s_holodeckEnvTex)
+      {
+         const unsigned int envH = min(s_holodeckEnvTex->height(), 256u) / 8;
+         s_holodeckRadianceTex = renderer->EnvmapPrecalc(s_holodeckEnvTex, envH * 2, envH);
+         if (s_holodeckRadianceTex)
+         {
+            const unsigned int w = s_holodeckRadianceTex->width();
+            double sum = 0.;
+            for (unsigned int x = 0; x < w; x++)
+            {
+               float rgb[3] = { 1.f, 1.f, 1.f };
+               for (unsigned int c = 0; c < 3; c++)
+                  switch (s_holodeckRadianceTex->m_format)
+                  {
+                  case BaseTexture::RGB_FP32: rgb[c] = static_cast<const float*>(s_holodeckRadianceTex->datac())[x * 3 + c]; break;
+                  case BaseTexture::RGB_FP16: rgb[c] = half2float(static_cast<const unsigned short*>(s_holodeckRadianceTex->datac())[x * 3 + c]); break;
+                  case BaseTexture::SRGB: rgb[c] = InvsRGB(static_cast<float>(static_cast<const uint8_t*>(s_holodeckRadianceTex->datac())[x * 3 + c]) * static_cast<float>(1. / 255.)); break;
+                  default: break;
+                  }
+               sum += 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+            }
+            s_holodeckEnvIrradiance = static_cast<float>(sum / max(w, 1u));
+         }
+      }
+   }
+   const std::shared_ptr<Sampler> environment = s_holodeckEnvTex ? rd->m_texMan.LoadTexture(s_holodeckEnvTex.get(), false) : renderer->GetEnvironment();
+   const std::shared_ptr<Sampler> radiance = s_holodeckRadianceTex ? rd->m_texMan.LoadTexture(s_holodeckRadianceTex.get(), false) : renderer->GetEnvironmentRadiance();
+   const bool isArcade = s_activeRoom.has_value() && s_activeRoom->IsVirtualArcade();
+   const float surfaceLight = isArcade ? 0.28f : 0.50f;
+   const float envScale = isArcade ? 0.85f : 1.60f;
+   const float otherLight = max(0.f, surfaceLight - envScale * s_holodeckEnvIrradiance); // Lamps above the table
    int rank = 0;
    for (const Visible& item : visible)
    {

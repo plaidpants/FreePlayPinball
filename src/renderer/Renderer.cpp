@@ -81,6 +81,11 @@ Renderer::Renderer(PinTable* const table, VPX::Window* wnd, VideoSyncMode& syncM
       m_decalImage = BaseTexture::CreateFromFile(m_table->m_settings.GetPlayer_DecalImage(), m_table->m_settings.GetPlayer_MaxTexDimension());
    }
    m_vrApplyColorKey = m_stereo3D == STEREO_VR && m_table->m_settings.GetPlayerVR_UsePassthroughColor();
+   #if defined(ENABLE_XR) && defined(ENABLE_BGFX)
+   if (m_stereo3D == STEREO_VR)
+      if (const std::optional<PersistentRoom::Manifest> activeRoom = HologramRoom::GetActiveRoom(); activeRoom.has_value())
+         m_vrApplyColorKey = activeRoom->IsMixedReality();
+   #endif
    m_visualNudgeStrength = m_table->m_settings.GetPlayer_NudgeStrength();
 
    #if defined(ENABLE_BGFX)
@@ -3485,15 +3490,11 @@ bool Renderer::RenderHologramsForLoading()
       m_renderDevice->m_FBShader->SetTexture(ShaderUniform::tex_bloom, GetBlurredBloomTexture()->GetColorSampler());
    }
    m_renderDevice->m_FBShader->SetTexture(ShaderUniform::tex_ao_dither, m_aoDitherSampler);
-   m_renderDevice->m_FBShader->SetVector(ShaderUniform::exposure_wcg, m_exposure, 1.f, 350.f / 10000.f, 2.f);
+   // Use standardized exposure/tonemapper during loading so holograms don't flash bright when loading high-exposure tables
+   m_renderDevice->m_FBShader->SetVector(ShaderUniform::exposure_wcg, 1.f, 1.f, 350.f / 10000.f, 2.f);
    m_renderDevice->m_FBShader->SetVector(ShaderUniform::bloom_dither_colorgrade, useBloom ? 1.f : 0.f, 1.f, 0.f, m_maxLight < 0.995f ? 2.f * powf(m_maxLight, 2.2f) : 0.f);
    m_renderDevice->m_FBShader->SetVector(ShaderUniform::w_h_height, 1.f / static_cast<float>(renderedRT->GetWidth()), 1.f / static_cast<float>(renderedRT->GetHeight()), 0.f, 0.f);
-   const ShaderTechnique tonemapTechnique = m_toneMapper == TM_REINHARD ? ShaderTechnique::fb_rhtonemap_no_filter
-      : m_toneMapper == TM_FILMIC                                       ? ShaderTechnique::fb_fmtonemap_no_filter
-      : m_toneMapper == TM_NEUTRAL                                      ? ShaderTechnique::fb_nttonemap_no_filter
-      : m_toneMapper == TM_AGX                                          ? ShaderTechnique::fb_agxtonemap_no_filter
-                                                                        : ShaderTechnique::fb_agxptonemap_no_filter;
-   m_renderDevice->m_FBShader->SetTechnique(tonemapTechnique);
+   m_renderDevice->m_FBShader->SetTechnique(ShaderTechnique::fb_agxtonemap_no_filter);
    m_renderDevice->DrawFullscreenTexturedQuad(m_renderDevice->m_FBShader);
 
    if (m_vrApplyColorKey)
