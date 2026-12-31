@@ -564,6 +564,7 @@ public:
    void SetTexture(const ShaderUniform uniformName, ITexManCacheable* const texel, const bool force_linear_rgb = false, const SamplerFilter filter = SamplerFilter::SF_UNDEFINED,
       const SamplerAddressMode clampU = SamplerAddressMode::SA_UNDEFINED, const SamplerAddressMode clampV = SamplerAddressMode::SA_UNDEFINED);
    void SetTextureNull(const ShaderUniform uniformName);
+   void ResetSamplersToNull();
 
    class ShaderState* m_state = nullptr; // State that will be applied for the next begin/end pair
 

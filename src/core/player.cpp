@@ -449,7 +449,7 @@ Player::Player(PinTable *const table, const PlayMode playMode)
          break;
       }
    }
-   if (!hasExplicitPlayfield)
+   if (!hasExplicitPlayfield && !IsRoomMode())
    {
       m_implicitPlayfieldMesh = (Primitive *)EditableRegistry::CreateAndInit(ItemTypeEnum::eItemPrimitive, m_ptable, 0, 0);
       if (m_implicitPlayfieldMesh)
@@ -491,7 +491,7 @@ Player::Player(PinTable *const table, const PlayMode playMode)
       }
    }
 
-   if (IsVR())
+   if (IsVR() && !IsRoomMode())
    {
       constexpr float flasherWidth = 100.f; // We should gather this from the object instead of guessing the default size
       constexpr float flasherHeight = 100.f;

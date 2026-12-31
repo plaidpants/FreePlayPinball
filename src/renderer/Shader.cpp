@@ -812,6 +812,27 @@ void Shader::SetTextureNull(const ShaderUniform uniformName) {
    SetTexture(uniformName, m_renderDevice->m_nullTexture);
 }
 
+void Shader::ResetSamplersToNull()
+{
+#if defined(ENABLE_BGFX)
+   if (!m_renderDevice || !m_renderDevice->m_nullTexture)
+      return;
+   for (unsigned int i = 0; i < static_cast<unsigned int>(ShaderTechnique::COUNT); i++)
+   {
+      if (!m_boundState[i])
+         continue;
+      for (const ShaderUniform uniform : m_uniforms[i])
+      {
+         if (ShaderUniformDef::coreUniforms[static_cast<unsigned int>(uniform)].type == ShaderUniformType::Sampler)
+         {
+            m_boundState[i]->SetTexture(uniform, m_renderDevice->m_nullTexture);
+            m_state->SetTexture(uniform, m_renderDevice->m_nullTexture);
+         }
+      }
+   }
+#endif
+}
+
 void Shader::SetTexture(const ShaderUniform uniformName, ITexManCacheable* const texel, const bool force_linear_rgb, const SamplerFilter filter, const SamplerAddressMode clampU, const SamplerAddressMode clampV)
 {
    SetTexture(uniformName, texel ? m_renderDevice->m_texMan.LoadTexture(texel, force_linear_rgb) : m_renderDevice->m_nullTexture, filter, clampU, clampV);

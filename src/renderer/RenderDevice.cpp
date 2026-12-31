@@ -610,6 +610,9 @@ void RenderDevice::ResetForTableSwitch()
    m_hologramEnvironment = nullptr;
    m_hologramRadiance = nullptr;
    m_hologramPass = 0;
+   for (Shader* const shader : { m_uiShader, m_basicShader, m_DMDShader, m_FBShader, m_flasherShader, m_lightShader, m_stereoShader, m_ballShader })
+      if (shader)
+         shader->ResetSamplersToNull();
    ResetRenderState();
 }
 
