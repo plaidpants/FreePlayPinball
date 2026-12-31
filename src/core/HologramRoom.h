@@ -92,7 +92,7 @@ public:
 
    // Called by the render thread when moving things by hand or pointing to activate.
    // Takes the hands which point at a hologram (they are then released for the table).
-   static void UpdateGrab(bool grabEnabled, bool allowPointActivate, bool hasActiveTable, VRTableGrab::Hand hands[2], const bool triggerHeld[2],
+   static void UpdateGrab(bool grabEnabled, bool allowPointActivate, bool hasActiveTable, VRTableGrab::Hand hands[2], const VRTableGrab::Hand aimHands[2], const bool triggerHeld[2],
       const Matrix3D& playfieldToTracking, float tableWidth, float tableTop, float tableBottom, bool hasFloor, float floor);
 
 private:
@@ -139,6 +139,10 @@ private:
    static std::atomic<int> s_pendingActivateIndex;
    static int s_selectedIndex;
    static string s_pointedName;
+   static bool s_pointerActive;
+   static bool s_pointerHit;
+   static Vertex3Ds s_pointerOrigin;
+   static Vertex3Ds s_pointerEnd;
    static ArcadeEnvironment s_arcadeEnv;
    static std::shared_ptr<class BaseTexture> s_holodeckEnvTex;
    static std::shared_ptr<class BaseTexture> s_holodeckRadianceTex;

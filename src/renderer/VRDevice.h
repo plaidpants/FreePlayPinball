@@ -233,7 +233,7 @@ public:
    bool IsWalkMode() const { return m_walkModeOverride.load(); }
    void SetWalkMode(bool walk) { m_walkModeOverride = walk; }
    Vertex3Ds GetWorldHeadPosition() const { return m_uiHead.m_position; }
-   bool GetTeleportArc(Vertex3Ds& origin, Vertex3Ds& target, bool& valid) const;
+   bool GetTeleportArc(Vertex3Ds& origin, Vertex3Ds& target, float& facingYawRad, bool& valid) const;
 
    int GetDisplayRefreshRateMode() const { return m_displayRefreshRateMode; }
    void SetDisplayRefreshRateMode(int mode);
@@ -370,7 +370,8 @@ private:
    bool m_controllerViewCentering = false;
    std::atomic<bool> m_trackControllers = false;
    mutable std::mutex m_controllerPoseMutex;
-   ControllerPose m_controllerPoses[2]; // left, right
+   ControllerPose m_controllerPoses[2]; // left, right (grip pose)
+   ControllerPose m_aimPoses[2]; // left, right (aim/pointer pose)
    std::atomic<bool> m_controllersSwapped = false;
    bool m_lockbarSetByControllers = false; // Lockbar size/height were overriden by controller view centering (restored from settings on recentering)
    ViewAdjustMode m_viewAdjustMode = ViewAdjustMode::None;
@@ -386,10 +387,12 @@ private:
    uint64_t m_locomotionLastUs = 0;
    bool m_snapTurnLatch = false;
    bool m_teleportAiming = false;
+   float m_teleportDeltaYaw = 0.f;
    mutable std::mutex m_teleportMutex;
    bool m_teleportArcActive = false;
    Vertex3Ds m_teleportOrigin { 0.f, 0.f, 0.f };
    Vertex3Ds m_teleportTarget { 0.f, 0.f, 0.f };
+   float m_teleportFacingYaw = 0.f;
    bool m_teleportValid = false;
    bool m_inPlayZone = false;
    std::atomic<bool> m_walkModeOverride = false;
@@ -404,6 +407,8 @@ private:
    void UpdateFloorHeight(XrTime time, const vector<XrView>& views); // Render thread
    XrSpace m_leftControllerSpace = XR_NULL_HANDLE;
    XrSpace m_rightControllerSpace = XR_NULL_HANDLE;
+   XrSpace m_leftAimSpace = XR_NULL_HANDLE;
+   XrSpace m_rightAimSpace = XR_NULL_HANDLE;
 
    struct RenderLayerInfo
    {

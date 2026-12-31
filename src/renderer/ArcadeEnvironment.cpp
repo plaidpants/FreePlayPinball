@@ -207,6 +207,7 @@ void ArcadeEnvironment::Release()
    m_neonMesh = nullptr;
    m_posterMesh = nullptr;
    m_teleportMesh = nullptr;
+   m_pointerMesh = nullptr;
    m_builtForDevice = nullptr;
 }
 
@@ -515,14 +516,38 @@ void ArcadeEnvironment::BuildMeshes(Renderer* const renderer)
    addWall(-3.5f, 2.2f, -3.5f, -3.8f, 0.f, H, { 1.f, 0.f, 0.f });
    addNeonStrip(-3.5f, 2.2f, -3.5f, -3.8f, 0.06f, 0.11f, { 1.f, 0.f, 0.f }, 0);
    addNeonStrip(-3.5f, 2.2f, -3.5f, -3.8f, H - 0.12f, H - 0.07f, { 1.f, 0.f, 0.f }, 0);
-   // East partition wall (X = +3.5) with doorway Z in [-2.6, -0.8]
-   addWall(3.5f, -3.8f, 3.5f, kDoor01MinZ, 0.f, H, { -1.f, 0.f, 0.f });
-   addWall(3.5f, kDoor01MaxZ, 3.5f, 2.2f, 0.f, H, { -1.f, 0.f, 0.f });
-   addWall(3.5f, kDoor01MinZ, 3.5f, kDoor01MaxZ, kDoorHeight, H, { -1.f, 0.f, 0.f });
-   // Neon doorway arch (Room 0 side)
-   addNeonStrip(3.5f, kDoor01MinZ, 3.5f, kDoor01MaxZ, kDoorHeight, kDoorHeight + 0.05f, { -1.f, 0.f, 0.f }, 1);
-   addNeonStrip(3.5f, kDoor01MinZ - 0.05f, 3.5f, kDoor01MinZ, 0.f, kDoorHeight, { -1.f, 0.f, 0.f }, 1);
-   addNeonStrip(3.5f, kDoor01MaxZ, 3.5f, kDoor01MaxZ + 0.05f, 0.f, kDoorHeight, { -1.f, 0.f, 0.f }, 1);
+   // Helper to add a solid 3D wall box (gives walls real architectural thickness, doorway jambs, and lintels)
+   auto addWallBox = [&](const float x0, const float x1, const float z0, const float z1, const float y0, const float y1)
+   {
+      const float dx = x1 - x0, dz = z1 - z0;
+      // Front (-Z) and Back (+Z) faces
+      wallMb.AddQuad({ x0, y0, z0 }, { x1, y0, z0 }, { x1, y1, z0 }, { x0, y1, z0 }, { 0.f, 0.f, -1.f }, 0.f, y0 / 2.f, dx / 2.f, y1 / 2.f);
+      wallMb.AddQuad({ x1, y0, z1 }, { x0, y0, z1 }, { x0, y1, z1 }, { x1, y1, z1 }, { 0.f, 0.f,  1.f }, 0.f, y0 / 2.f, dx / 2.f, y1 / 2.f);
+      // West (-X) and East (+X) faces
+      wallMb.AddQuad({ x0, y0, z1 }, { x0, y0, z0 }, { x0, y1, z0 }, { x0, y1, z1 }, { -1.f, 0.f, 0.f }, 0.f, y0 / 2.f, dz / 2.f, y1 / 2.f);
+      wallMb.AddQuad({ x1, y0, z0 }, { x1, y0, z1 }, { x1, y1, z1 }, { x1, y1, z0 }, {  1.f, 0.f, 0.f }, 0.f, y0 / 2.f, dz / 2.f, y1 / 2.f);
+      // Bottom underside (visible on doorway lintels!)
+      if (y0 > 0.01f)
+         wallMb.AddQuad({ x0, y0, z1 }, { x1, y0, z1 }, { x1, y0, z0 }, { x0, y0, z0 }, { 0.f, -1.f, 0.f }, 0.f, 0.f, dx / 2.f, dz / 2.f);
+   };
+   constexpr float kHalfT = 0.12f; // 24 cm thick interior partition walls
+
+   // East partition wall between Room 0 and Room 1 (centered at X = +3.5, thickness 24 cm) with doorway Z in [-2.6, -0.8]
+   addWallBox(3.5f - kHalfT, 3.5f + kHalfT, -3.8f, kDoor01MinZ, 0.f, H);
+   addWallBox(3.5f - kHalfT, 3.5f + kHalfT, kDoor01MaxZ, 2.2f, 0.f, H);
+   addWallBox(3.5f - kHalfT, 3.5f + kHalfT, kDoor01MinZ, kDoor01MaxZ, kDoorHeight, H);
+   // Neon doorway arches on BOTH sides of the 24cm thick partition (Room 0 side + Room 1 side)
+   addNeonStrip(3.5f - kHalfT, kDoor01MinZ, 3.5f - kHalfT, kDoor01MaxZ, kDoorHeight, kDoorHeight + 0.05f, { -1.f, 0.f, 0.f }, 1);
+   addNeonStrip(3.5f - kHalfT, kDoor01MinZ - 0.05f, 3.5f - kHalfT, kDoor01MinZ, 0.f, kDoorHeight, { -1.f, 0.f, 0.f }, 1);
+   addNeonStrip(3.5f - kHalfT, kDoor01MaxZ, 3.5f - kHalfT, kDoor01MaxZ + 0.05f, 0.f, kDoorHeight, { -1.f, 0.f, 0.f }, 1);
+   addNeonStrip(3.5f + kHalfT, kDoor01MaxZ, 3.5f + kHalfT, kDoor01MinZ, kDoorHeight, kDoorHeight + 0.05f, { 1.f, 0.f, 0.f }, 0);
+   addNeonStrip(3.5f + kHalfT, kDoor01MinZ, 3.5f + kHalfT, kDoor01MinZ - 0.05f, 0.f, kDoorHeight, { 1.f, 0.f, 0.f }, 0);
+   addNeonStrip(3.5f + kHalfT, kDoor01MaxZ + 0.05f, 3.5f + kHalfT, kDoor01MaxZ, 0.f, kDoorHeight, { 1.f, 0.f, 0.f }, 0);
+   // Floor & ceiling neon trim along both faces of partition
+   addNeonStrip(3.5f - kHalfT, -3.8f, 3.5f - kHalfT, kDoor01MinZ, 0.06f, 0.11f, { -1.f, 0.f, 0.f }, 0);
+   addNeonStrip(3.5f - kHalfT, kDoor01MaxZ, 3.5f - kHalfT, 2.2f, 0.06f, 0.11f, { -1.f, 0.f, 0.f }, 0);
+   addNeonStrip(3.5f + kHalfT, kDoor01MinZ, 3.5f + kHalfT, -3.8f, 0.06f, 0.11f, { 1.f, 0.f, 0.f }, 1);
+   addNeonStrip(3.5f + kHalfT, 2.2f, 3.5f + kHalfT, kDoor01MaxZ, 0.06f, 0.11f, { 1.f, 0.f, 0.f }, 1);
 
    // Room 0 posters
    addPoster(-1.6f, -3.8f, 1.f, 0.f, { 0.f, 0.f, 1.f }, 0);
@@ -539,14 +564,22 @@ void ArcadeEnvironment::BuildMeshes(Renderer* const renderer)
    addWall(9.5f, -3.8f, 9.5f, 2.2f, 0.f, H, { -1.f, 0.f, 0.f });
    addNeonStrip(9.5f, -3.8f, 9.5f, 2.2f, 0.06f, 0.11f, { -1.f, 0.f, 0.f }, 1);
    addNeonStrip(9.5f, -3.8f, 9.5f, 2.2f, H - 0.12f, H - 0.07f, { -1.f, 0.f, 0.f }, 1);
-   // South partition wall (Z = +2.2) with doorway X in [6.2, 8.0]
-   addWall(kDoor12MinX, 2.2f, 3.5f, 2.2f, 0.f, H, { 0.f, 0.f, -1.f });
-   addWall(9.5f, 2.2f, kDoor12MaxX, 2.2f, 0.f, H, { 0.f, 0.f, -1.f });
-   addWall(kDoor12MaxX, 2.2f, kDoor12MinX, 2.2f, kDoorHeight, H, { 0.f, 0.f, -1.f });
-   // Neon doorway arch (Room 1 -> Room 2)
-   addNeonStrip(kDoor12MaxX, 2.2f, kDoor12MinX, 2.2f, kDoorHeight, kDoorHeight + 0.05f, { 0.f, 0.f, -1.f }, 2);
-   addNeonStrip(kDoor12MinX, 2.2f, kDoor12MinX - 0.05f, 2.2f, 0.f, kDoorHeight, { 0.f, 0.f, -1.f }, 2);
-   addNeonStrip(kDoor12MaxX + 0.05f, 2.2f, kDoor12MaxX, 2.2f, 0.f, kDoorHeight, { 0.f, 0.f, -1.f }, 2);
+   // South partition wall between Room 1 and Room 2 (centered at Z = +2.2, thickness 24 cm) with doorway X in [6.2, 8.0]
+   addWallBox(3.5f, kDoor12MinX, 2.2f - kHalfT, 2.2f + kHalfT, 0.f, H);
+   addWallBox(kDoor12MaxX, 9.5f, 2.2f - kHalfT, 2.2f + kHalfT, 0.f, H);
+   addWallBox(kDoor12MinX, kDoor12MaxX, 2.2f - kHalfT, 2.2f + kHalfT, kDoorHeight, H);
+   // Neon doorway arches on BOTH sides of the 24cm thick partition (Room 1 side + Room 2 side)
+   addNeonStrip(kDoor12MaxX, 2.2f - kHalfT, kDoor12MinX, 2.2f - kHalfT, kDoorHeight, kDoorHeight + 0.05f, { 0.f, 0.f, -1.f }, 2);
+   addNeonStrip(kDoor12MinX, 2.2f - kHalfT, kDoor12MinX - 0.05f, 2.2f - kHalfT, 0.f, kDoorHeight, { 0.f, 0.f, -1.f }, 2);
+   addNeonStrip(kDoor12MaxX + 0.05f, 2.2f - kHalfT, kDoor12MaxX, 2.2f - kHalfT, 0.f, kDoorHeight, { 0.f, 0.f, -1.f }, 2);
+   addNeonStrip(kDoor12MinX, 2.2f + kHalfT, kDoor12MaxX, 2.2f + kHalfT, kDoorHeight, kDoorHeight + 0.05f, { 0.f, 0.f, 1.f }, 1);
+   addNeonStrip(kDoor12MinX - 0.05f, 2.2f + kHalfT, kDoor12MinX, 2.2f + kHalfT, 0.f, kDoorHeight, { 0.f, 0.f, 1.f }, 1);
+   addNeonStrip(kDoor12MaxX, 2.2f + kHalfT, kDoor12MaxX + 0.05f, 2.2f + kHalfT, 0.f, kDoorHeight, { 0.f, 0.f, 1.f }, 1);
+   // Floor trim along both faces of partition
+   addNeonStrip(kDoor12MinX, 2.2f - kHalfT, 3.5f, 2.2f - kHalfT, 0.06f, 0.11f, { 0.f, 0.f, -1.f }, 1);
+   addNeonStrip(9.5f, 2.2f - kHalfT, kDoor12MaxX, 2.2f - kHalfT, 0.06f, 0.11f, { 0.f, 0.f, -1.f }, 1);
+   addNeonStrip(3.5f, 2.2f + kHalfT, kDoor12MinX, 2.2f + kHalfT, 0.06f, 0.11f, { 0.f, 0.f, 1.f }, 2);
+   addNeonStrip(kDoor12MaxX, 2.2f + kHalfT, 9.5f, 2.2f + kHalfT, 0.06f, 0.11f, { 0.f, 0.f, 1.f }, 2);
 
    // Room 1 posters
    addPoster(6.5f, -3.8f, 1.f, 0.f, { 0.f, 0.f, 1.f }, 2);
@@ -637,19 +670,20 @@ void ArcadeEnvironment::Render(Renderer* const renderer, const float floorHeight
    }
 }
 
-void ArcadeEnvironment::RenderTeleportArc(Renderer* const renderer, const Vertex3Ds& origin, const Vertex3Ds& target, const bool valid, const float floorHeightCm)
+void ArcadeEnvironment::RenderTeleportArc(Renderer* const renderer, const Vertex3Ds& origin, const Vertex3Ds& target, const float facingYawRad, const bool valid, const float floorHeightCm)
 {
    EnsureResources(renderer);
    RenderDevice* const rd = renderer->m_renderDevice;
    Shader* const shader = rd->m_basicShader;
 
    MeshBuilder mb;
-   const float floorY = 0.01f * floorHeightCm + 0.02f;
+   const float floorY = 0.01f * floorHeightCm + 0.025f;
    const float bandU = valid ? 0.125f : 0.375f; // Cyan when valid, magenta when invalid
+   const float arrowU = valid ? 0.625f : 0.375f; // Bright gold orientation arrow when valid
 
    // Parabolic ribbon arc from controller origin to target point
    constexpr int segments = 16;
-   constexpr float halfW = 0.015f;
+   constexpr float halfW = 0.016f;
    const float dx = target.x - origin.x, dz = target.z - origin.z;
    const float horiz = max(hypotf(dx, dz), 0.001f);
    const float px = -dz / horiz * halfW, pz = dx / horiz * halfW;
@@ -673,7 +707,7 @@ void ArcadeEnvironment::RenderTeleportArc(Renderer* const renderer, const Vertex
    }
    // Landing ring on the floor
    constexpr int ringSegs = 24;
-   constexpr float rIn = 0.22f, rOut = 0.28f;
+   constexpr float rIn = 0.24f, rOut = 0.31f;
    for (int i = 0; i < ringSegs; i++)
    {
       const float a0 = static_cast<float>(i) / ringSegs * (2.f * 3.14159265f);
@@ -686,6 +720,26 @@ void ArcadeEnvironment::RenderTeleportArc(Renderer* const renderer, const Vertex
          { target.x + c1 * rIn, floorY, target.z + s1 * rIn },
          { 0.f, 1.f, 0.f }, bandU, 0.25f, bandU, 0.75f);
    }
+   // Orientation arrow pointing in facing direction (-sin(facingYawRad), 0, -cos(facingYawRad))
+   const float fx = -sinf(facingYawRad), fz = -cosf(facingYawRad);
+   const float rx = -fz, rz = fx; // Right perpendicular
+   const float arrowY = floorY + 0.008f;
+   // Arrow shaft
+   const float sBack = -0.14f, sFront = 0.20f, sHalfW = 0.045f;
+   mb.AddQuad(
+      { target.x + fx * sBack - rx * sHalfW, arrowY, target.z + fz * sBack - rz * sHalfW },
+      { target.x + fx * sBack + rx * sHalfW, arrowY, target.z + fz * sBack + rz * sHalfW },
+      { target.x + fx * sFront + rx * sHalfW, arrowY, target.z + fz * sFront + rz * sHalfW },
+      { target.x + fx * sFront - rx * sHalfW, arrowY, target.z + fz * sFront - rz * sHalfW },
+      { 0.f, 1.f, 0.f }, arrowU, 0.25f, arrowU, 0.75f);
+   // Arrowhead (diamond/chevron tip pointing forward to 0.46m)
+   const float hBase = 0.18f, hTip = 0.46f, hHalfW = 0.16f;
+   mb.AddQuad(
+      { target.x + fx * hBase - rx * hHalfW, arrowY, target.z + fz * hBase - rz * hHalfW },
+      { target.x + fx * hBase + rx * hHalfW, arrowY, target.z + fz * hBase + rz * hHalfW },
+      { target.x + fx * hTip, arrowY, target.z + fz * hTip },
+      { target.x + fx * hTip, arrowY, target.z + fz * hTip },
+      { 0.f, 1.f, 0.f }, arrowU, 0.25f, arrowU, 0.75f);
 
    m_teleportMesh = mb.Build(rd, "Arcade.TeleportArc"s);
    if (!m_teleportMesh || !m_neonTex)
@@ -703,6 +757,85 @@ void ArcadeEnvironment::RenderTeleportArc(Renderer* const renderer, const Vertex
    shader->SetTexture(ShaderUniform::tex_base_color, m_neonTex.get(), false, SamplerFilter::SF_BILINEAR, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP);
    static constexpr Vertex3Ds zero { 0.f, 0.f, 0.f };
    rd->DrawMesh(shader, false, zero, -19960.f, m_teleportMesh, RenderDevice::TRIANGLELIST, 0, m_teleportMesh->m_ib->m_count);
+}
+
+void ArcadeEnvironment::RenderPointerAndSelection(Renderer* const renderer, const Vertex3Ds& rayOrigin, const Vertex3Ds& rayEnd, const bool rayActive, const bool rayHit,
+   const bool hasSelection, const Vertex3Ds& selCenter, const float selRadius, const float floorHeightCm)
+{
+   if (!rayActive && !hasSelection)
+      return;
+   BuildTextures();
+   RenderDevice* const rd = renderer->m_renderDevice;
+   Shader* const shader = rd->m_basicShader;
+   if (!m_neonTex)
+      return;
+
+   MeshBuilder mb;
+   if (rayActive)
+   {
+      const float dx = rayEnd.x - rayOrigin.x, dy = rayEnd.y - rayOrigin.y, dz = rayEnd.z - rayOrigin.z;
+      const float len = sqrtf(dx * dx + dy * dy + dz * dz);
+      if (len > 0.05f)
+      {
+         const float bandU = rayHit ? 0.125f : 0.875f; // Bright cyan when hitting a machine, soft purple when idle
+         const float halfW = rayHit ? 0.008f : 0.005f;
+         // Crossed ribbon pair so laser is visible from every angle
+         const float horiz = max(hypotf(dx, dz), 0.001f);
+         const float px = -dz / horiz * halfW, pz = dx / horiz * halfW;
+         mb.AddQuad(
+            { rayOrigin.x - px, rayOrigin.y, rayOrigin.z - pz },
+            { rayOrigin.x + px, rayOrigin.y, rayOrigin.z + pz },
+            { rayEnd.x + px, rayEnd.y, rayEnd.z + pz },
+            { rayEnd.x - px, rayEnd.y, rayEnd.z - pz },
+            { 0.f, 1.f, 0.f }, bandU, 0.25f, bandU, 0.75f);
+         mb.AddQuad(
+            { rayOrigin.x, rayOrigin.y - halfW, rayOrigin.z },
+            { rayOrigin.x, rayOrigin.y + halfW, rayOrigin.z },
+            { rayEnd.x, rayEnd.y + halfW, rayEnd.z },
+            { rayEnd.x, rayEnd.y - halfW, rayEnd.z },
+            { 1.f, 0.f, 0.f }, bandU, 0.25f, bandU, 0.75f);
+      }
+   }
+
+   if (hasSelection)
+   {
+      const float floorY = 0.01f * floorHeightCm + 0.02f;
+      const float rIn = max(0.35f, selRadius);
+      const float rOut = rIn + 0.07f;
+      const float ringU = 0.625f; // Bright gold selection halo around the base of the selected machine
+      constexpr int segs = 32;
+      for (int i = 0; i < segs; i++)
+      {
+         const float a0 = static_cast<float>(i) / segs * (2.f * 3.14159265f);
+         const float a1 = static_cast<float>(i + 1) / segs * (2.f * 3.14159265f);
+         const float c0 = cosf(a0), s0 = sinf(a0), c1 = cosf(a1), s1 = sinf(a1);
+         mb.AddQuad(
+            { selCenter.x + c0 * rIn, floorY, selCenter.z + s0 * rIn },
+            { selCenter.x + c0 * rOut, floorY, selCenter.z + s0 * rOut },
+            { selCenter.x + c1 * rOut, floorY, selCenter.z + s1 * rOut },
+            { selCenter.x + c1 * rIn, floorY, selCenter.z + s1 * rIn },
+            { 0.f, 1.f, 0.f }, ringU, 0.25f, ringU, 0.75f);
+      }
+   }
+
+   if (mb.indices.empty())
+      return;
+   m_pointerMesh = mb.Build(rd, "Arcade.Pointer"s);
+   if (!m_pointerMesh)
+      return;
+
+   renderer->SetTrackingReference();
+   renderer->UpdateBasicShaderMatrix(Matrix3D::MatrixScale(1.f / VPUToMeters));
+   rd->m_hologramLamps = nullptr;
+   rd->ResetRenderState();
+   rd->SetRenderState(RenderState::CULLMODE, RenderState::CULL_NONE);
+   rd->SetRenderState(RenderState::ZENABLE, RenderState::RS_TRUE);
+   rd->SetRenderState(RenderState::ZWRITEENABLE, RenderState::RS_FALSE);
+   shader->SetTechnique(ShaderTechnique::unshaded_with_texture);
+   shader->SetVector(ShaderUniform::staticColor_Alpha, 2.2f, 2.2f, 2.2f, 1.f);
+   shader->SetTexture(ShaderUniform::tex_base_color, m_neonTex.get(), false, SamplerFilter::SF_BILINEAR, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP);
+   static constexpr Vertex3Ds zero { 0.f, 0.f, 0.f };
+   rd->DrawMesh(shader, false, zero, -19950.f, m_pointerMesh, RenderDevice::TRIANGLELIST, 0, m_pointerMesh->m_ib->m_count);
 }
 
 #endif

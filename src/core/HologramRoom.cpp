@@ -37,6 +37,7 @@
 
 #include <fstream>
 #include <numeric>
+#include <unordered_set>
 
 vector<HologramRoom::Instance> HologramRoom::s_instances;
 std::mutex HologramRoom::s_mutex;
@@ -51,6 +52,10 @@ std::atomic<bool> HologramRoom::s_skipSaveOnShutdown = false;
 std::atomic<int> HologramRoom::s_pendingActivateIndex = -1;
 int HologramRoom::s_selectedIndex = -1;
 string HologramRoom::s_pointedName;
+bool HologramRoom::s_pointerActive = false;
+bool HologramRoom::s_pointerHit = false;
+Vertex3Ds HologramRoom::s_pointerOrigin { 0.f, 0.f, 0.f };
+Vertex3Ds HologramRoom::s_pointerEnd { 0.f, 0.f, 0.f };
 ArcadeEnvironment HologramRoom::s_arcadeEnv;
 std::shared_ptr<BaseTexture> HologramRoom::s_holodeckEnvTex;
 std::shared_ptr<BaseTexture> HologramRoom::s_holodeckRadianceTex;
@@ -301,8 +306,24 @@ bool HologramRoom::Add(const std::filesystem::path& path)
    Vertex3Ds playerHead { 0.f, 0.f, 0.f };
    if (m_player && m_player->m_vrDevice)
       playerHead = m_player->m_vrDevice->GetWorldHeadPosition();
+   const string wantedStem = lowerCase(path.stem().string());
+   if (m_player && !m_player->IsRoomMode() && m_player->m_ptable && !m_player->m_ptable->m_filename.empty()
+      && lowerCase(m_player->m_ptable->m_filename.stem().string()) == wantedStem)
+   {
+      Notify("This machine is already active in this Holodeck"s, 2500);
+      return false;
+   }
    {
       const std::lock_guard lock(s_mutex);
+      for (const Instance& instance : s_instances)
+      {
+         if (!instance.switchingOut && instance.model && lowerCase(instance.model->path.stem().string()) == wantedStem)
+         {
+            const string name = instance.model->hologram ? instance.model->hologram->m_name : path.stem().string();
+            Notify(std::format("{} is already in this Holodeck", name), 2500);
+            return false;
+         }
+      }
       if (s_activeRoom.has_value())
       {
          maxMachines = s_activeRoom->maxMachines;
@@ -491,11 +512,16 @@ bool HologramRoom::LoadPersistentRoom(const string& roomId)
       ? lowerCase(m_player->m_ptable->m_filename.stem().string())
       : string();
 
+   std::unordered_set<string> seenStems;
+   if (!activeStem.empty())
+      seenStems.insert(activeStem);
+
    for (const PersistentRoom::MachineEntry& entry : manifest->machines)
    {
       const std::filesystem::path fullPath = hologramsDir / entry.hologramFile;
-      if (!activeStem.empty() && lowerCase(fullPath.stem().string()) == activeStem)
-         continue; // Already standing as the live active table
+      const string entryStem = lowerCase(fullPath.stem().string());
+      if (!seenStems.insert(entryStem).second)
+         continue; // Already standing as active table or duplicate entry in manifest
 
       std::shared_ptr<Model> model;
       if (auto it = loadedModels.find(entry.hologramFile); it != loadedModels.end())
@@ -1113,17 +1139,42 @@ void HologramRoom::Render(Renderer* const renderer)
 
    renderer->SetTrackingReference();
 
+   const float floorHeight = m_player->m_vrDevice->GetRoomFloorHeight();
    int viewerSubRoom = 0;
    if (isArcade)
    {
-      const float floorHeight = m_player->m_vrDevice->GetRoomFloorHeight();
       s_arcadeEnv.Render(renderer, floorHeight);
       Vertex3Ds tpOrigin, tpTarget;
+      float tpFacingYaw = 0.f;
       bool tpValid = false;
-      if (m_player->m_vrDevice->GetTeleportArc(tpOrigin, tpTarget, tpValid))
-         s_arcadeEnv.RenderTeleportArc(renderer, tpOrigin, tpTarget, tpValid, floorHeight);
+      if (m_player->m_vrDevice->GetTeleportArc(tpOrigin, tpTarget, tpFacingYaw, tpValid))
+         s_arcadeEnv.RenderTeleportArc(renderer, tpOrigin, tpTarget, tpFacingYaw, tpValid, floorHeight);
       const Vertex3Ds headPos = m_player->m_vrDevice->GetWorldHeadPosition();
       viewerSubRoom = ArcadeEnvironment::GetSubRoomAt(headPos.x, headPos.z);
+   }
+
+   // Render laser pointer beam + bright floor selection halo around pointed/selected hologram (in both MR and Arcade)
+   {
+      bool hasSelection = false;
+      Vertex3Ds selCenter { 0.f, 0.f, 0.f };
+      float selRadius = 0.55f;
+      const Instance* selInst = nullptr;
+      for (const Instance& inst : s_instances)
+         if (inst.pointed && !inst.switchingOut)
+         {
+            selInst = &inst;
+            break;
+         }
+      if (!selInst && s_selectedIndex >= 0 && static_cast<size_t>(s_selectedIndex) < s_instances.size() && !s_instances[s_selectedIndex].switchingOut)
+         selInst = &s_instances[s_selectedIndex];
+      if (selInst && (!isArcade || ArcadeEnvironment::IsSubRoomVisible(viewerSubRoom, selInst->subRoom)))
+      {
+         hasSelection = true;
+         selCenter = { -0.01f * selInst->placement.x, 0.f, -0.01f * selInst->placement.y };
+         selRadius = max(0.35f, 0.62f * selInst->placement.scale);
+      }
+      if (s_pointerActive || hasSelection)
+         s_arcadeEnv.RenderPointerAndSelection(renderer, s_pointerOrigin, s_pointerEnd, s_pointerActive, s_pointerHit, hasSelection, selCenter, selRadius, floorHeight);
    }
 
    if (s_instances.empty())
@@ -1314,7 +1365,7 @@ void HologramRoom::Render(Renderer* const renderer)
    renderer->SetSpaceReference(PartGroupData::SpaceReference::SR_PLAYFIELD, true);
 }
 
-void HologramRoom::UpdateGrab(const bool grabEnabled, const bool allowPointActivate, const bool hasActiveTable, VRTableGrab::Hand hands[2], const bool triggerHeld[2],
+void HologramRoom::UpdateGrab(const bool grabEnabled, const bool allowPointActivate, const bool hasActiveTable, VRTableGrab::Hand hands[2], const VRTableGrab::Hand aimHands[2], const bool triggerHeld[2],
    const Matrix3D& playfieldToTracking, const float tableWidth, const float tableTop, const float tableBottom, const bool hasFloor, const float floor)
 {
    static Instance* held[2] = {}; // For each hand. Only compared, as the list may change
@@ -1326,6 +1377,8 @@ void HologramRoom::UpdateGrab(const bool grabEnabled, const bool allowPointActiv
    for (Instance& instance : s_instances)
       instance.pointed = false;
    s_pointedName.clear();
+   s_pointerActive = false;
+   s_pointerHit = false;
 
    if (s_instances.empty() || (!grabEnabled && !allowPointActivate))
    {
@@ -1349,7 +1402,7 @@ void HologramRoom::UpdateGrab(const bool grabEnabled, const bool allowPointActiv
    // 'toLocal' gives the position in the axis of an object from the one of the room, and the size of its unit in meters
    const auto getDistance = [](const float x, const float z, const float dx, const float dz, const float minX, const float maxX, const float minZ, const float maxZ)
    {
-      float enter = 0.f, leave = 6.f; // Meters
+      float enter = 0.f, leave = 10.f; // Meters
       for (const auto& [p, d, low, high] : { std::array { x, dx, minX, maxX }, std::array { z, dz, minZ, maxZ } })
       {
          if (fabsf(d) < 1e-5f)
@@ -1369,11 +1422,16 @@ void HologramRoom::UpdateGrab(const bool grabEnabled, const bool allowPointActiv
    {
       Instance* pointed = nullptr;
       int pointedIndex = -1;
-      const float* const q = hands[hand].orientation;
-      float dx = -2.f * (q[0] * q[2] + q[3] * q[1]), dz = 2.f * (q[0] * q[0] + q[1] * q[1]) - 1.f; // Forward
+      float hitDist = FLT_MAX;
+      const VRTableGrab::Hand& aim = aimHands[hand];
+      const float* const q = aim.orientation;
+      const float fx = -2.f * (q[0] * q[2] + q[3] * q[1]);
+      const float fy = -2.f * (q[1] * q[2] - q[3] * q[0]);
+      const float fz = 2.f * (q[0] * q[0] + q[1] * q[1]) - 1.f;
+      float dx = fx, dz = fz;
       const float length = sqrtf(dx * dx + dz * dz);
-      const VRTableGrab::Vec& p = hands[hand].position;
-      if (length > 0.15f && (p.x != 0.f || p.y != 0.f || p.z != 0.f)) // Seen by the headset
+      const VRTableGrab::Vec& p = aim.position;
+      if (aim.holding && length > 0.15f && (p.x != 0.f || p.y != 0.f || p.z != 0.f)) // Tracked aim pose
       {
          dx /= length;
          dz /= length;
@@ -1394,13 +1452,25 @@ void HologramRoom::UpdateGrab(const bool grabEnabled, const bool allowPointActiv
             const Hologram& hologram = *instance.model->hologram;
             const float yaw = ANGTORAD(placement.yaw), c = cosf(yaw) / placement.scale, s = sinf(yaw) / placement.scale;
             const float x = p.x + 0.01f * placement.x, z = p.z + 0.01f * placement.y;
-            const float distance = getDistance(c * x - s * z, s * x + c * z, c * dx - s * dz, s * dx + c * dz, hologram.m_min[0] - 0.05f, hologram.m_max[0] + 0.05f, hologram.m_min[2] - 0.05f, hologram.m_max[2] + 0.05f);
+            const float distance = getDistance(c * x - s * z, s * x + c * z, c * dx - s * dz, s * dx + c * dz,
+               hologram.m_min[0] - 0.12f, hologram.m_max[0] + 0.12f, hologram.m_min[2] - 0.12f, hologram.m_max[2] + 0.12f);
             if (distance < best)
             {
                best = distance;
                pointed = &instance;
                pointedIndex = static_cast<int>(i);
+               hitDist = distance;
             }
+         }
+
+         // Publish laser beam (prefer whichever hand hits a hologram, or right hand as default pointer)
+         if (!hands[hand].holding && (pointed != nullptr || (!s_pointerHit && (hand == 1 || !s_pointerActive))))
+         {
+            const float rayLen = pointed != nullptr ? clamp(hitDist, 0.25f, 8.f) : 2.8f;
+            s_pointerActive = true;
+            s_pointerHit = (pointed != nullptr);
+            s_pointerOrigin = { p.x, p.y, p.z };
+            s_pointerEnd = { p.x + fx * rayLen, p.y + fy * rayLen, p.z + fz * rayLen };
          }
       }
       if (grabEnabled)
@@ -1899,18 +1969,24 @@ void HologramRoom::Update()
          SwitchTo(static_cast<size_t>(pendingActivate));
    }
 
-   // Auto-save persistent room when dirty (e.g. after moving/scaling holograms or placing on floor)
+   // Auto-save persistent room when dirty, throttled to avoid disk spam during continuous drags
    if (s_roomDirty.load() && m_state == State::Idle)
    {
-      bool hasActiveRoom = false;
+      static uint32_t s_lastAutoSaveMs = 0;
+      const uint32_t nowMs = msec();
+      if (nowMs - s_lastAutoSaveMs >= 1500)
       {
-         const std::lock_guard lock(s_mutex);
-         hasActiveRoom = s_activeRoom.has_value();
+         s_lastAutoSaveMs = nowMs;
+         bool hasActiveRoom = false;
+         {
+            const std::lock_guard lock(s_mutex);
+            hasActiveRoom = s_activeRoom.has_value();
+         }
+         if (hasActiveRoom)
+            SaveActiveRoom();
+         else
+            s_roomDirty = false;
       }
-      if (hasActiveRoom)
-         SaveActiveRoom();
-      else
-         s_roomDirty = false;
    }
 
    // Show a subtle hint when pointing at a hologram in browse mode

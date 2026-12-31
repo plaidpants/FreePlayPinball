@@ -65,18 +65,8 @@ void HologramPage::BuildPage()
                subRoomNames[curSubRoom], room->GetSubRoomMachineCount(curSubRoom), ArcadeEnvironment::MaxMachinesPerSubRoom,
                room->GetSubRoomMachineCount(0), room->GetSubRoomMachineCount(1), room->GetSubRoomMachineCount(2))));
 
-         const bool isTeleport = vr->GetLocomotionMoveMode() == VRDevice::LocomotionMoveMode::Teleport;
-         AddItem(std::make_unique<InGameUIItem>(
-            std::format("Movement: {}", isTeleport ? "Teleport Arc" : "Smooth Motion"),
-            "Left stick movement in the Virtual Arcade (press X while playing to toggle Walk / Play mode)"s,
-            [this, vr]()
-            {
-               const auto next = vr->GetLocomotionMoveMode() == VRDevice::LocomotionMoveMode::Teleport
-                  ? VRDevice::LocomotionMoveMode::Smooth
-                  : VRDevice::LocomotionMoveMode::Teleport;
-               vr->SetLocomotionMoveMode(next);
-               RequestRebuild();
-            }));
+         AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Info,
+            "Walk Controls: Left Stick = Smooth Move  |  Right Stick Forward = Teleport + Aim Facing  |  X = Walk/Play"s));
 
          const bool isSnapTurn = vr->GetLocomotionTurnMode() == VRDevice::LocomotionTurnMode::Snap;
          AddItem(std::make_unique<InGameUIItem>(

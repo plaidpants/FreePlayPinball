@@ -3,6 +3,7 @@
 #include "core/stdafx.h"
 #include "SoundPlayer.h"
 
+#include "audio/VRSpatialAudio.h"
 #include "plugins/MsgPluginManager.h"
 #include "core/VPXPluginAPIImpl.h"
 #include "parts/pintable.h"
@@ -83,13 +84,30 @@ static void vpx_node_process_pcm_frames(ma_node* pNode, const float** ppFramesIn
    else if (pVPXNode->mode == vpx_node::Mode::BG)
    {
       assert(nInChannels == 2);
-      // This is a balanced panning (lower the opposite channel but does not increase nor blend channels). Not sure if this should be true panning (but is this really used ?)
-      const float left = pVPXNode->volume * (pVPXNode->pan < 0 ? 1.f : 1.f - pVPXNode->pan);
-      const float right = pVPXNode->volume * (pVPXNode->pan > 0 ? 1.f : 1.f + pVPXNode->pan);
-      for (unsigned int i = 0; i < count; i++, pFramesIn += nInChannels, pFramesOut += nOutChannels)
+      float gLL, gLR, gRL, gRR;
+      if (nOutChannels == 2 && VPX::VRSpatialAudio::ComputeBackglassMatrix(gLL, gLR, gRL, gRR))
       {
-         pFramesOut[0] = left * pFramesIn[0];
-         pFramesOut[1] = right * pFramesIn[1];
+         const float leftScale = pVPXNode->volume * (pVPXNode->pan < 0 ? 1.f : 1.f - pVPXNode->pan);
+         const float rightScale = pVPXNode->volume * (pVPXNode->pan > 0 ? 1.f : 1.f + pVPXNode->pan);
+         const float mLL = leftScale * gLL, mLR = leftScale * gLR;
+         const float mRL = rightScale * gRL, mRR = rightScale * gRR;
+         for (unsigned int i = 0; i < count; i++, pFramesIn += nInChannels, pFramesOut += nOutChannels)
+         {
+            const float inL = pFramesIn[0], inR = pFramesIn[1];
+            pFramesOut[0] = mLL * inL + mRL * inR;
+            pFramesOut[1] = mLR * inL + mRR * inR;
+         }
+      }
+      else
+      {
+         // This is a balanced panning (lower the opposite channel but does not increase nor blend channels). Not sure if this should be true panning (but is this really used ?)
+         const float left = pVPXNode->volume * (pVPXNode->pan < 0 ? 1.f : 1.f - pVPXNode->pan);
+         const float right = pVPXNode->volume * (pVPXNode->pan > 0 ? 1.f : 1.f + pVPXNode->pan);
+         for (unsigned int i = 0; i < count; i++, pFramesIn += nInChannels, pFramesOut += nOutChannels)
+         {
+            pFramesOut[0] = left * pFramesIn[0];
+            pFramesOut[1] = right * pFramesIn[1];
+         }
       }
    }
    // Playfield: Mono mode (surprisingly this happens, for example with bluetooth LE devices)
@@ -103,8 +121,14 @@ static void vpx_node_process_pcm_frames(ma_node* pNode, const float** ppFramesIn
    else if (nOutChannels < 4 || (pVPXNode-> mode == vpx_node::Mode::PF_NO_FRONT && nOutChannels < 8))
    {
       assert(nInChannels == 1);
-      const float left = pVPXNode->volume * 0.5f * (1.f - pVPXNode->pan);
-      const float right = pVPXNode->volume * 0.5f * (1.f + pVPXNode->pan);
+      float left = pVPXNode->volume * 0.5f * (1.f - pVPXNode->pan);
+      float right = pVPXNode->volume * 0.5f * (1.f + pVPXNode->pan);
+      float gL, gR;
+      if (nOutChannels == 2 && VPX::VRSpatialAudio::ComputePlayfieldGains(pVPXNode->pan, pVPXNode->rearFrontFade, gL, gR))
+      {
+         left = pVPXNode->volume * gL;
+         right = pVPXNode->volume * gR;
+      }
       const int leftCh = nOutChannels < 4 ? 0 : nOutChannels - 2;
       const int rightCh = leftCh + 1;
       for (unsigned int i = 0; i < count; i++, pFramesIn += nInChannels, pFramesOut += nOutChannels)

@@ -39,8 +39,12 @@ public:
    void Render(Renderer* renderer, float floorHeightCm);
    void Release();
 
-   // Optional teleport arc + landing ring preview (in tracking/world space, meters)
-   void RenderTeleportArc(Renderer* renderer, const Vertex3Ds& origin, const Vertex3Ds& target, bool valid, float floorHeightCm);
+   // Optional teleport arc + landing ring + orientation arrow preview (in tracking/world space, meters)
+   void RenderTeleportArc(Renderer* renderer, const Vertex3Ds& origin, const Vertex3Ds& target, float facingYawRad, bool valid, float floorHeightCm);
+
+   // Controller laser pointer beam + bright floor selection ring around pointed/selected hologram
+   void RenderPointerAndSelection(Renderer* renderer, const Vertex3Ds& rayOrigin, const Vertex3Ds& rayEnd, bool rayActive, bool rayHit,
+      bool hasSelection, const Vertex3Ds& selCenter, float selRadius, float floorHeightCm);
 
 private:
    void EnsureResources(Renderer* renderer);
@@ -57,5 +61,6 @@ private:
    std::shared_ptr<MeshBuffer> m_neonMesh;
    std::shared_ptr<MeshBuffer> m_posterMesh;
    std::shared_ptr<MeshBuffer> m_teleportMesh;
+   std::shared_ptr<MeshBuffer> m_pointerMesh;
    void* m_builtForDevice = nullptr;
 };

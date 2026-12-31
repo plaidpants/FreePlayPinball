@@ -2,6 +2,7 @@
 
 #include "core/stdafx.h"
 #include "AudioStreamPlayer.h"
+#include "audio/VRSpatialAudio.h"
 #include "utils/denormals.h"
 
 namespace VPX
@@ -65,7 +66,10 @@ void AudioStreamPlayer::Enqueue(const uint8_t* buffer, int length)
    // Just enqueue, syncing and compensation is done on a regular basis when data is requested for playing
    const bool isFloat = SDL_AUDIO_ISFLOAT(m_audioSpec.format);
    const int nSamples = length / (isFloat ? static_cast<int>(sizeof(float)) : static_cast<int>(sizeof(int16_t)));
-   if (m_leveler && nSamples > 0)
+   float gLL = 1.f, gLR = 0.f, gRL = 0.f, gRR = 1.f, monoGain = 1.f;
+   const bool spatialStereo = (m_audioSpec.channels == 2) && VRSpatialAudio::ComputeBackglassMatrix(gLL, gLR, gRL, gRR);
+   const bool spatialMono = (!spatialStereo && m_audioSpec.channels == 1) && VRSpatialAudio::ComputeBackglassMonoGain(monoGain);
+   if ((m_leveler || spatialStereo || spatialMono) && nSamples > 0)
    {
       m_levelBuffer.resize(nSamples);
       if (isFloat)
@@ -76,8 +80,25 @@ void AudioStreamPlayer::Enqueue(const uint8_t* buffer, int length)
          for (int i = 0; i < nSamples; ++i)
             m_levelBuffer[i] = static_cast<float>(samples[i]) * (float)(1.0 / 32768.0);
       }
-      m_leveler->Process(m_levelBuffer.data(), nSamples / m_audioSpec.channels, m_audioSpec.channels, m_audioSpec.freq, m_userGain);
-      LogState(nSamples);
+      if (m_leveler)
+      {
+         m_leveler->Process(m_levelBuffer.data(), nSamples / m_audioSpec.channels, m_audioSpec.channels, m_audioSpec.freq, m_userGain);
+         LogState(nSamples);
+      }
+      if (spatialStereo)
+      {
+         for (int i = 0; i + 1 < nSamples; i += 2)
+         {
+            const float inL = m_levelBuffer[i], inR = m_levelBuffer[i + 1];
+            m_levelBuffer[i] = gLL * inL + gRL * inR;
+            m_levelBuffer[i + 1] = gLR * inL + gRR * inR;
+         }
+      }
+      else if (spatialMono)
+      {
+         for (int i = 0; i < nSamples; ++i)
+            m_levelBuffer[i] *= monoGain;
+      }
       if (isFloat)
          SDL_PutAudioStreamData(m_stream, m_levelBuffer.data(), length);
       else
