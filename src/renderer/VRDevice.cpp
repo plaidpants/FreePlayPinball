@@ -9,6 +9,7 @@
 #include "core/VPApp.h"
 #include "core/vpversion.h"
 #include "parts/primitive.h"
+#include "renderer/ArcadeEnvironment.h"
 #include "renderer/MeshBuffer.h"
 #include "renderer/IndexBuffer.h"
 #include "renderer/RenderTarget.h"
@@ -1036,6 +1037,7 @@ void VRDevice::OnTableSwitched(const PinTable* const table)
    SetRealOcclusionEnabled(m_passthroughEnabled && table->m_settings.GetPlayerVR_RealOcclusion());
    m_viewAdjustMode = ViewAdjustMode::None;
    m_grabEnabled = false;
+   m_walkModeOverride = false;
    m_feetHeight = 0.f;
    m_feetMeasureDelay = 60;
    m_slope = 0.f;
@@ -1464,7 +1466,8 @@ void VRDevice::RenderFrame(RenderDevice* rd, const std::function<void(RenderTarg
          // We could (should ?) make this a table data but this does not vary that much so this seems fine for the time being
          constexpr float lockbarToPlayfield = LockbarToPlayfield;
 
-         if (m_trackControllers || m_grabEnabled)
+         const bool needControllers = m_trackControllers || m_grabEnabled || HologramRoom::IsShown() || (g_pplayer && g_pplayer->IsRoomMode());
+         if (needControllers)
          {
             const std::lock_guard lock(m_controllerPoseMutex);
             const XrSpace spaces[2] = { m_leftControllerSpace, m_rightControllerSpace };
@@ -1476,13 +1479,15 @@ void VRDevice::RenderFrame(RenderDevice* rd, const std::function<void(RenderTarg
                   && xrLocateSpace(spaces[hand], m_referenceSpace, renderLayerInfo.predictedDisplayTime, &location) == XR_SUCCESS && (location.locationFlags & wanted) == wanted;
                if (m_controllerPoses[hand].tracked)
                {
-                  m_controllerPoses[hand].position = { location.pose.position.x, location.pose.position.y, location.pose.position.z };
+                  const XrPosef worldPose = ApplyLocomotion(location.pose);
+                  m_controllerPoses[hand].position = { worldPose.position.x, worldPose.position.y, worldPose.position.z };
                   if (location.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT)
-                     m_controllerPoses[hand].orientation = location.pose.orientation;
+                     m_controllerPoses[hand].orientation = worldPose.orientation;
                }
             }
             // Compare with the right side of the head
-            const XrQuaternionf& q = views[0].pose.orientation;
+            const XrPosef headWorld = ApplyLocomotion(views[0].pose);
+            const XrQuaternionf& q = headWorld.orientation;
             const Vertex3Ds headRight { 1.f - 2.f * (q.y * q.y + q.z * q.z), 2.f * (q.x * q.y + q.w * q.z), 2.f * (q.x * q.z - q.w * q.y) };
             const Vertex3Ds axis = m_controllerPoses[1].position - m_controllerPoses[0].position;
             m_controllersSwapped = axis.x * headRight.x + axis.y * headRight.y + axis.z * headRight.z < 0.f;
@@ -1665,15 +1670,27 @@ void VRDevice::RenderFrame(RenderDevice* rd, const std::function<void(RenderTarg
          // As we only have one view matrix for shading, each eye view is integrated in the projection matrix, by reverting the 'shading' view matrix then
          // applying the eye view matrix, we also apply scale in the projection matrix as it would break shading otherwise (it needs an orthonormal view matrix)
 
+         // Update Virtual Arcade locomotion (always disabled & reset in Mixed Reality Holodeck)
+         {
+            const std::optional<PersistentRoom::Manifest> activeRoom = HologramRoom::GetActiveRoom();
+            const bool isArcadeHolodeck = activeRoom.has_value() && activeRoom->IsVirtualArcade();
+            const bool liveUIOpen = g_pplayer && g_pplayer->m_liveUI && g_pplayer->m_liveUI->IsOpened();
+            const bool isRoomMode = g_pplayer && g_pplayer->IsRoomMode();
+            const bool locomotionAllowed = isArcadeHolodeck && !liveUIOpen && !m_grabEnabled && (isRoomMode || !m_inPlayZone);
+            UpdateArcadeLocomotion(locomotionAllowed, views[0].pose);
+         }
+
          const Matrix3D vpuScale = Matrix3D::MatrixScale(vpuToWorldScale);
          const Matrix3D invVpuScale = Matrix3D::MatrixScale(1.f / vpuToWorldScale);
          const Matrix3D sceneScale = Matrix3D::MatrixScale(m_scale);
          const Matrix3D invSceneScale = Matrix3D::MatrixScale(1.f / m_scale);
 
+         XrPosef worldEyePoses[2];
          for (unsigned int eye = 0; eye < 2; eye++)
          {
+            worldEyePoses[eye] = ApplyLocomotion(views[eye].pose);
             Matrix3D view;
-            XrPosef_ToMatrix3D(&view, &views[eye].pose);
+            XrPosef_ToMatrix3D(&view, &worldEyePoses[eye]);
             m_uiHead.m_view[eye] = view;
             view = vpuScale * view * invVpuScale;
             m_trackingView[eye] = view;
@@ -1702,15 +1719,15 @@ void VRDevice::RenderFrame(RenderDevice* rd, const std::function<void(RenderTarg
 
          // Head pose used to place the UI (eyes are parallel on supported headsets, so the first one gives the orientation)
          {
-            const bx::Quaternion orientation(views[0].pose.orientation.x, views[0].pose.orientation.y, views[0].pose.orientation.z, views[0].pose.orientation.w);
+            const bx::Quaternion orientation(worldEyePoses[0].orientation.x, worldEyePoses[0].orientation.y, worldEyePoses[0].orientation.z, worldEyePoses[0].orientation.w);
             const bx::Vec3 forward = bx::mul(bx::Vec3(0.f, 0.f, -1.f), orientation);
             const bx::Vec3 up = bx::mul(bx::Vec3(0.f, 1.f, 0.f), orientation);
             m_uiHead.m_forward = Vertex3Ds { forward.x, forward.y, forward.z };
             m_uiHead.m_up = Vertex3Ds { up.x, up.y, up.z };
             m_uiHead.m_position = Vertex3Ds { //
-               0.5f * (views[0].pose.position.x + views[1].pose.position.x), //
-               0.5f * (views[0].pose.position.y + views[1].pose.position.y), //
-               0.5f * (views[0].pose.position.z + views[1].pose.position.z) };
+               0.5f * (worldEyePoses[0].position.x + worldEyePoses[1].position.x), //
+               0.5f * (worldEyePoses[0].position.y + worldEyePoses[1].position.y), //
+               0.5f * (worldEyePoses[0].position.z + worldEyePoses[1].position.z) };
             m_uiHead.m_tanWidth = tanf(headsetFov[0].angleRight) - tanf(headsetFov[0].angleLeft);
             m_uiHeadValid = m_uiHead.m_tanWidth > 0.f;
          }
@@ -2184,10 +2201,11 @@ void VRDevice::UpdateTableGrab()
    const PinTable* const table = g_pplayer ? g_pplayer->m_ptable : nullptr;
    const float scale = ComputeScale();
 
-   // Proximity + in-front-of-machine check: gameplay inputs only apply when standing near & generally in front of the active machine.
+   // Proximity + in-front-of-machine check: gameplay inputs only apply when standing near & generally in front of the active machine
+   // and not explicitly in Walk Mode (toggled with Left X in Virtual Arcade).
    // Accounts for tiny/miniature scales by keeping a comfortable minimum reach (~1.35 m front, ~0.95 m lateral).
-   bool inPlayZone = !isRoomMode;
-   if (!isRoomMode && table && m_uiHeadValid && HologramRoom::IsShown())
+   bool inPlayZone = !isRoomMode && !m_walkModeOverride.load();
+   if (inPlayZone && table && m_uiHeadValid && HologramRoom::IsShown())
    {
       constexpr float vpuToMeters = static_cast<float>(0.0254 * 1.0625 / 50.);
       const Matrix3D toPlayfield = Matrix3D::MatrixInverse(m_pfWorld.m_toWorld);
@@ -2206,14 +2224,16 @@ void VRDevice::UpdateTableGrab()
       inPlayZone = (dyMeters >= minFront && dyMeters <= maxFront && fabsf(dxMeters) <= maxSide);
       wasInPlayZone = inPlayZone;
    }
+   m_inPlayZone = inPlayZone;
 
    if (m_xrInputHandler)
    {
       m_xrInputHandler->SetUIOpen(liveUIOpen);
-      m_xrInputHandler->SetGameplayInputEnabled(inPlayZone);
+      m_xrInputHandler->SetGameplayInputEnabled(inPlayZone && !m_grabEnabled);
    }
 
-   const bool hologramGrabEnabled = (m_grabEnabled || (isRoomMode && !liveUIOpen));
+   // Y button toggles Move Mode (m_grabEnabled); grips move/turn/scale while Move Mode is ON
+   const bool hologramGrabEnabled = m_grabEnabled && !liveUIOpen;
    const bool allowPointActivate = !liveUIOpen && !m_grabEnabled && !inPlayZone;
 
    VRTableGrab::Hand hands[2];
@@ -2223,7 +2243,7 @@ void VRDevice::UpdateTableGrab()
       for (int hand = 0; hand < 2; hand++)
       {
          const ControllerPose& pose = m_controllerPoses[hand];
-         const bool gripHeld = isRoomMode ? m_xrInputHandler->IsGripHeld(hand) : m_xrInputHandler->IsViewAdjustGripHeld(hand);
+         const bool gripHeld = m_xrInputHandler->IsGripHeld(hand);
          hands[hand].holding = pose.tracked && hologramGrabEnabled && gripHeld;
          hands[hand].position = { pose.position.x, pose.position.y, pose.position.z };
          hands[hand].orientation[0] = pose.orientation.x;
@@ -2261,6 +2281,200 @@ void VRDevice::UpdateTableGrab()
    #endif
 }
 
+XrPosef VRDevice::ApplyLocomotion(const XrPosef& rawPose) const
+{
+   if (m_locomotionX == 0.f && m_locomotionZ == 0.f && m_locomotionYaw == 0.f)
+      return rawPose;
+   const float c = cosf(m_locomotionYaw), s = sinf(m_locomotionYaw);
+   const float hy = 0.5f * m_locomotionYaw;
+   const float cy = cosf(hy), sy = sinf(hy);
+   XrPosef out;
+   out.position.x = c * rawPose.position.x + s * rawPose.position.z + m_locomotionX;
+   out.position.y = rawPose.position.y;
+   out.position.z = -s * rawPose.position.x + c * rawPose.position.z + m_locomotionZ;
+   const XrQuaternionf& rq = rawPose.orientation;
+   out.orientation.w = cy * rq.w - sy * rq.y;
+   out.orientation.x = cy * rq.x + sy * rq.z;
+   out.orientation.y = cy * rq.y + sy * rq.w;
+   out.orientation.z = cy * rq.z - sy * rq.x;
+   return out;
+}
+
+bool VRDevice::GetTeleportArc(Vertex3Ds& origin, Vertex3Ds& target, bool& valid) const
+{
+   const std::lock_guard lock(m_teleportMutex);
+   if (!m_teleportArcActive)
+      return false;
+   origin = m_teleportOrigin;
+   target = m_teleportTarget;
+   valid = m_teleportValid;
+   return true;
+}
+
+void VRDevice::UpdateArcadeLocomotion(const bool allowed, const XrPosef& rawHeadPose)
+{
+   const uint64_t now = usec();
+   const float dt = m_locomotionLastUs != 0 ? min(static_cast<float>(now - m_locomotionLastUs) * 1e-6f, 0.1f) : 0.f;
+   m_locomotionLastUs = now;
+
+   const std::optional<PersistentRoom::Manifest> activeRoom = HologramRoom::GetActiveRoom();
+   const bool isArcade = activeRoom.has_value() && activeRoom->IsVirtualArcade();
+   if (m_locomotionResetRequested.exchange(false) || !isArcade)
+   {
+      m_locomotionX = 0.f;
+      m_locomotionZ = 0.f;
+      m_locomotionYaw = 0.f;
+      m_walkModeOverride = false;
+      m_snapTurnLatch = false;
+      m_teleportAiming = false;
+      const std::lock_guard lock(m_teleportMutex);
+      m_teleportArcActive = false;
+      return;
+   }
+
+   if (!allowed || !m_xrInputHandler)
+   {
+      m_snapTurnLatch = false;
+      m_teleportAiming = false;
+      const std::lock_guard lock(m_teleportMutex);
+      m_teleportArcActive = false;
+      return;
+   }
+
+   const float leftX = m_xrInputHandler->GetStickAxis(0);
+   const float leftY = m_xrInputHandler->GetStickAxis(1);
+   const float rightX = m_xrInputHandler->GetStickAxis(2);
+
+   // Helper to compute current world head XZ
+   auto getWorldHeadXZ = [&](float& hx, float& hz)
+   {
+      const float c = cosf(m_locomotionYaw), s = sinf(m_locomotionYaw);
+      hx = c * rawHeadPose.position.x + s * rawHeadPose.position.z + m_locomotionX;
+      hz = -s * rawHeadPose.position.x + c * rawHeadPose.position.z + m_locomotionZ;
+   };
+
+   // 1. Turning (Right Stick X) — always pivots around the player's head in place
+   float deltaYaw = 0.f;
+   if (m_locomotionTurnMode.load() == LocomotionTurnMode::Snap)
+   {
+      if (!m_snapTurnLatch && fabsf(rightX) > 0.65f)
+      {
+         deltaYaw = (rightX > 0.f) ? -ANGTORAD(45.f) : ANGTORAD(45.f);
+         m_snapTurnLatch = true;
+      }
+      else if (m_snapTurnLatch && fabsf(rightX) < 0.35f)
+      {
+         m_snapTurnLatch = false;
+      }
+   }
+   else if (fabsf(rightX) > 0.2f)
+   {
+      deltaYaw = -rightX * ANGTORAD(90.f) * dt;
+   }
+   if (deltaYaw != 0.f)
+   {
+      float hx, hz;
+      getWorldHeadXZ(hx, hz);
+      m_locomotionYaw += deltaYaw;
+      if (m_locomotionYaw > static_cast<float>(M_PI))
+         m_locomotionYaw -= 2.f * static_cast<float>(M_PI);
+      else if (m_locomotionYaw < -static_cast<float>(M_PI))
+         m_locomotionYaw += 2.f * static_cast<float>(M_PI);
+      const float c = cosf(m_locomotionYaw), s = sinf(m_locomotionYaw);
+      const float rx = c * rawHeadPose.position.x + s * rawHeadPose.position.z;
+      const float rz = -s * rawHeadPose.position.x + c * rawHeadPose.position.z;
+      m_locomotionX = hx - rx;
+      m_locomotionZ = hz - rz;
+   }
+
+   // 2. Movement (Left Stick)
+   if (m_locomotionMoveMode.load() == LocomotionMoveMode::Teleport)
+   {
+      if (leftY > 0.55f)
+      {
+         m_teleportAiming = true;
+         // Aim from left controller (or right if left is not tracked)
+         const ControllerPose& aimPose = m_controllerPoses[0].tracked ? m_controllerPoses[0] : m_controllerPoses[1];
+         const float floorY = 0.01f * GetFloorHeight();
+         Vertex3Ds origin = aimPose.tracked ? aimPose.position : m_uiHead.m_position;
+         const XrQuaternionf& q = aimPose.tracked ? aimPose.orientation : ApplyLocomotion(rawHeadPose).orientation;
+         // Forward vector (-Z rotated by q)
+         const float fx = -2.f * (q.x * q.z + q.w * q.y);
+         const float fy = -2.f * (q.y * q.z - q.w * q.x);
+         const float fz = 2.f * (q.x * q.x + q.y * q.y) - 1.f;
+         // Simple parabolic throw (v0 = 6.5 m/s, g = 9.8 m/s^2) until y <= floorY
+         const float v0 = 6.5f;
+         const float g = 9.8f;
+         const float vy = fy * v0;
+         const float h = max(origin.y - floorY, 0.05f);
+         const float disc = vy * vy + 2.f * g * h;
+         const float tHit = clamp((vy + sqrtf(max(disc, 0.f))) / g, 0.05f, 1.4f);
+         const float tx = origin.x + fx * v0 * tHit;
+         const float tz = origin.z + fz * v0 * tHit;
+         const bool valid = ArcadeEnvironment::IsWalkable(tx, tz);
+         const std::lock_guard lock(m_teleportMutex);
+         m_teleportArcActive = true;
+         m_teleportOrigin = origin;
+         m_teleportTarget = { tx, floorY, tz };
+         m_teleportValid = valid;
+      }
+      else if (m_teleportAiming && leftY < 0.30f)
+      {
+         m_teleportAiming = false;
+         bool doTeleport = false;
+         Vertex3Ds target { 0.f, 0.f, 0.f };
+         {
+            const std::lock_guard lock(m_teleportMutex);
+            doTeleport = m_teleportArcActive && m_teleportValid;
+            target = m_teleportTarget;
+            m_teleportArcActive = false;
+         }
+         if (doTeleport)
+         {
+            float hx, hz;
+            getWorldHeadXZ(hx, hz);
+            m_locomotionX += (target.x - hx);
+            m_locomotionZ += (target.z - hz);
+         }
+      }
+   }
+   else
+   {
+      // Smooth locomotion along head horizontal forward/right
+      if (m_teleportAiming)
+      {
+         m_teleportAiming = false;
+         const std::lock_guard lock(m_teleportMutex);
+         m_teleportArcActive = false;
+      }
+      if (fabsf(leftX) > 0.18f || fabsf(leftY) > 0.18f)
+      {
+         const XrPosef worldHead = ApplyLocomotion(rawHeadPose);
+         const XrQuaternionf& q = worldHead.orientation;
+         float fx = -2.f * (q.x * q.z + q.w * q.y);
+         float fz = 2.f * (q.x * q.x + q.y * q.y) - 1.f;
+         const float flen = sqrtf(fx * fx + fz * fz);
+         if (flen > 0.01f)
+         {
+            fx /= flen;
+            fz /= flen;
+            const float rx = -fz;
+            const float rz = fx;
+            constexpr float moveSpeed = 2.2f; // m/s
+            const float mx = (fx * leftY + rx * leftX) * moveSpeed * dt;
+            const float mz = (fz * leftY + rz * leftX) * moveSpeed * dt;
+            const float curX = worldHead.position.x;
+            const float curZ = worldHead.position.z;
+            float nextX = curX + mx;
+            float nextZ = curZ + mz;
+            ArcadeEnvironment::ClampWalkable(curX, curZ, nextX, nextZ);
+            m_locomotionX += (nextX - curX);
+            m_locomotionZ += (nextZ - curZ);
+         }
+      }
+   }
+}
+
 VRDevice::ViewAdjustMode VRDevice::ToggleViewAdjustMode(ViewAdjustMode mode)
 {
    m_viewAdjustMode = (m_viewAdjustMode == mode) ? ViewAdjustMode::None : mode;
@@ -2268,60 +2482,15 @@ VRDevice::ViewAdjustMode VRDevice::ToggleViewAdjustMode(ViewAdjustMode mode)
    m_floorProbeRequested = true; // Under the new place of the table
    m_feetMeasureDelay = 1;
    if (m_xrInputHandler)
-   {
-      constexpr float deadZone = 0.15f;
-      switch (m_viewAdjustMode)
-      {
-      case ViewAdjustMode::None: m_xrInputHandler->SetViewAdjustHandler(nullptr); break;
-
-      case ViewAdjustMode::SizeDistance:
-         m_xrInputHandler->SetViewAdjustHandler(
-            [this](float, float leftY, float, float rightY, float dt)
-            {
-               if (m_xrInputHandler->IsViewAdjustGripHeld(0) || m_xrInputHandler->IsViewAdjustGripHeld(1))
-                  return; // Moved by hand
-               // Left stick: pushing forward moves the table closer (the view offset moves the table away for positive values), up to 50 cm/s
-               if (fabsf(leftY) > deadZone)
-                  OffsetTable(0.f, -leftY * 50.f * dt, 0.f);
-               // Right stick: pushing forward makes the table bigger, up to 50% per second
-               if (fabsf(rightY) > deadZone)
-               {
-                  SetTableScale(GetTableScale() * (1.f + rightY * 0.5f * dt));
-               }
-            });
-         break;
-
-      case ViewAdjustMode::PositionAngle:
-         m_xrInputHandler->SetViewAdjustHandler(
-            [this](float leftX, float leftY, float rightX, float rightY, float dt)
-            {
-               if (m_xrInputHandler->IsViewAdjustGripHeld(0) || m_xrInputHandler->IsViewAdjustGripHeld(1))
-                  return; // Moved by hand
-               // Left stick: move the table left/right and up/down, up to 30 cm/s
-               if (fabsf(leftX) > deadZone || fabsf(leftY) > deadZone)
-                  OffsetTable(fabsf(leftX) > deadZone ? -leftX * 30.f * dt : 0.f, 0.f, fabsf(leftY) > deadZone ? leftY * 30.f * dt : 0.f);
-               // Right stick Y: pushing forward raises the far end of the table (view from higher), up to 20 degrees per second
-               if (fabsf(rightY) > deadZone)
-               {
-                  m_tablePitch = clamp(m_tablePitch + rightY * 20.f * dt, -45.f, 45.f);
-                  m_worldDirty = true;
-               }
-               // Right stick X: rotate the table around its center, up to 45 degrees per second
-               if (fabsf(rightX) > deadZone)
-               {
-                  m_tableYaw = m_tableYaw + rightX * 45.f * dt;
-                  m_tableYaw = m_tableYaw > 180.f ? m_tableYaw - 360.f : m_tableYaw < -180.f ? m_tableYaw + 360.f : m_tableYaw;
-                  m_worldDirty = true;
-               }
-            });
-         break;
-      }
-   }
-   // Persist the adjustments for all tables (the view offset and angles are also persisted when the player is closed)
+      m_xrInputHandler->SetViewAdjustHandler(nullptr);
+   // Persist the adjustments when leaving Move Mode
    if (m_viewAdjustMode == ViewAdjustMode::None)
    {
       SaveVRSettings(g_app->m_settings);
-      PLOGI << std::format("Table moved: size {:.0f}%, {:.1f} cm above the floor, tilted by {:.1f} degrees, floor at {:.1f} cm from the one of the headset", 100.f * m_scale, m_tablePos.z, m_tablePitch, GetFloorHeight());
+      #if defined(ENABLE_BGFX)
+      HologramRoom::MarkRoomDirty();
+      #endif
+      PLOGI << std::format("Table moved: size {:.0f}%, {:.1f} cm above the floor, floor at {:.1f} cm from the one of the headset", 100.f * m_scale, m_tablePos.z, GetFloorHeight());
    }
    return m_viewAdjustMode;
 }

@@ -49,7 +49,9 @@ string HologramRoom::s_pendingRoomLoadId;
 std::atomic<bool> HologramRoom::s_roomDirty = false;
 std::atomic<bool> HologramRoom::s_skipSaveOnShutdown = false;
 std::atomic<int> HologramRoom::s_pendingActivateIndex = -1;
+int HologramRoom::s_selectedIndex = -1;
 string HologramRoom::s_pointedName;
+ArcadeEnvironment HologramRoom::s_arcadeEnv;
 std::shared_ptr<BaseTexture> HologramRoom::s_holodeckEnvTex;
 std::shared_ptr<BaseTexture> HologramRoom::s_holodeckRadianceTex;
 float HologramRoom::s_holodeckEnvIrradiance = 0.22f;
@@ -189,6 +191,11 @@ HologramRoom::~HologramRoom()
       const std::lock_guard lock(s_mutex);
       for (const Instance& instance : s_instances)
          instance.model->Release();
+      s_instances.clear();
+      s_arcadeEnv.Release();
+      s_activeRoom.reset();
+      s_selectedIndex = -1;
+      s_shown = false;
    }
 }
 
@@ -215,10 +222,72 @@ bool HologramRoom::HasOldRecordings()
    return false;
 }
 
+vector<HologramRoom::TableEntry> HologramRoom::GetAllTables()
+{
+   vector<TableEntry> tables;
+   std::error_code ec;
+   const std::filesystem::path holoDir = GetFolder();
+   const std::filesystem::path root = g_app->m_fileLocator.GetAppPath(FileLocator::AppSubFolder::Tables);
+   if (root.empty() || !std::filesystem::exists(root, ec))
+      return tables;
+
+   for (const auto& entry : std::filesystem::recursive_directory_iterator(root, std::filesystem::directory_options::skip_permission_denied, ec))
+   {
+      if (!entry.is_regular_file(ec))
+         continue;
+      if (lowerCase(entry.path().extension().string()) != ".vpx")
+         continue;
+      std::filesystem::path holo = holoDir / entry.path().stem();
+      holo += ".hologram";
+      tables.push_back({ entry.path(), entry.path().stem().string(), std::filesystem::exists(holo, ec) });
+   }
+   std::ranges::sort(tables, [](const TableEntry& a, const TableEntry& b) { return lowerCase(a.name) < lowerCase(b.name); });
+   return tables;
+}
+
+bool HologramRoom::OpenTable(const std::filesystem::path& tablePath)
+{
+#ifndef __LIBVPINBALL__
+   return false;
+#else
+   std::error_code ec;
+   if (!m_player || tablePath.empty() || !std::filesystem::exists(tablePath, ec))
+      return false;
+
+   SaveActiveRoomIfNeeded();
+   s_skipSaveOnShutdown = true;
+   PLOGI << "Opening table from Holodeck menu: " << tablePath.string();
+   VPinballLib::VPinballLib::Instance().RequestTableSwitch(tablePath);
+   m_player->SetCloseState(Player::CS_SWITCH_TABLE);
+   return true;
+#endif
+}
+
 size_t HologramRoom::GetCount()
 {
    const std::lock_guard lock(s_mutex);
    return s_instances.size();
+}
+
+int HologramRoom::GetSubRoomMachineCount(const int subRoom) const
+{
+   int count = 0;
+   {
+      const std::lock_guard lock(s_mutex);
+      for (const Instance& instance : s_instances)
+         if (!instance.switchingOut && instance.subRoom == subRoom)
+            count++;
+   }
+   if (m_player && !m_player->IsRoomMode() && m_player->m_ptable && m_player->m_vrDevice)
+   {
+      const PinTable* const table = m_player->m_ptable;
+      const Matrix3D toTracking = m_player->m_vrDevice->GetSpaceToTracking(PartGroupData::SpaceReference::SR_PLAYFIELD);
+      const float centerX = 0.5f * (table->m_left + table->m_right), centerY = 0.5f * (table->m_top + table->m_bottom);
+      const Vertex3Ds center = toTracking.MultiplyVectorNoPerspective({ centerX, centerY, 0.f });
+      if (ArcadeEnvironment::GetSubRoomAt(center.x * VPUToMeters, center.z * VPUToMeters) == subRoom)
+         count++;
+   }
+   return count;
 }
 
 bool HologramRoom::Add(const std::filesystem::path& path)
@@ -227,6 +296,11 @@ bool HologramRoom::Add(const std::filesystem::path& path)
    int maxMachines = 6;
    int softWarningCount = 4;
    bool isMr = true;
+   bool isArcade = false;
+   int targetSubRoom = 0;
+   Vertex3Ds playerHead { 0.f, 0.f, 0.f };
+   if (m_player && m_player->m_vrDevice)
+      playerHead = m_player->m_vrDevice->GetWorldHeadPosition();
    {
       const std::lock_guard lock(s_mutex);
       if (s_activeRoom.has_value())
@@ -234,11 +308,22 @@ bool HologramRoom::Add(const std::filesystem::path& path)
          maxMachines = s_activeRoom->maxMachines;
          softWarningCount = s_activeRoom->softWarningCount;
          isMr = s_activeRoom->IsMixedReality();
+         isArcade = s_activeRoom->IsVirtualArcade();
       }
       const int totalMachines = static_cast<int>(s_instances.size()) + (m_player && !m_player->IsRoomMode() ? 1 : 0);
       if (totalMachines >= maxMachines)
       {
-         Notify(std::format("Room limit reached ({} machines max in {})", maxMachines, isMr ? "Mixed Reality" : "this room"), 3500);
+         Notify(std::format("Holodeck limit reached ({} machines max in {})", maxMachines, isMr ? "Mixed Reality" : "Virtual Arcade"), 3500);
+         return false;
+      }
+   }
+   if (isArcade)
+   {
+      targetSubRoom = ArcadeEnvironment::GetSubRoomAt(playerHead.x, playerHead.z);
+      const int roomCount = GetSubRoomMachineCount(targetSubRoom);
+      if (roomCount >= ArcadeEnvironment::MaxMachinesPerSubRoom)
+      {
+         Notify(std::format("This arcade room is full ({}/{}) — move to another room to add more", roomCount, ArcadeEnvironment::MaxMachinesPerSubRoom), 4000);
          return false;
       }
    }
@@ -266,7 +351,15 @@ bool HologramRoom::Add(const std::filesystem::path& path)
    const bool isRoomMode = m_player && m_player->IsRoomMode();
    float centerX_m = 0.f, centerZ_m = -1.6f;
    float rightX = 1.f, rightZ = 0.f;
-   if (!isRoomMode && m_player && m_player->m_ptable && m_player->m_vrDevice)
+   if (isArcade)
+   {
+      const ArcadeEnvironment::RoomBounds bounds = ArcadeEnvironment::GetSubRoomBounds(targetSubRoom);
+      centerX_m = 0.5f * (bounds.minX + bounds.maxX);
+      centerZ_m = bounds.minZ + 1.35f;
+      rightX = 1.f;
+      rightZ = 0.f;
+   }
+   else if (!isRoomMode && m_player && m_player->m_ptable && m_player->m_vrDevice)
    {
       // On the right of the active table, then on its left, then further
       const PinTable* const table = m_player->m_ptable;
@@ -284,39 +377,69 @@ bool HologramRoom::Add(const std::filesystem::path& path)
    int totalAfter = 0;
    {
       const std::lock_guard lock(s_mutex);
-      const int rank = static_cast<int>(s_instances.size());
-      const float offset = isRoomMode
-         ? (rank == 0 ? 0.f : 0.9f * static_cast<float>((rank + 1) / 2) * (rank % 2 == 1 ? 1.f : -1.f))
+      int rank = static_cast<int>(s_instances.size());
+      if (isArcade)
+      {
+         rank = 0;
+         for (const Instance& existing : s_instances)
+            if (existing.subRoom == targetSubRoom)
+               rank++;
+      }
+      const float offset = (isRoomMode || isArcade)
+         ? (rank == 0 ? 0.f : 1.05f * static_cast<float>((rank + 1) / 2) * (rank % 2 == 1 ? 1.f : -1.f))
          : (0.9f * static_cast<float>(rank / 2 + 1) * (rank % 2 == 0 ? 1.f : -1.f));
       Instance& instance = s_instances.emplace_back();
       instance.model = std::move(model);
+      instance.subRoom = targetSubRoom;
       instance.placement.x = -100.f * (centerX_m + rightX * offset);
       instance.placement.y = -100.f * (centerZ_m + rightZ * offset);
       instance.placement.yaw = RADTOANG(atan2f(-rightZ, rightX));
       instance.placement.height = m_player && m_player->m_vrDevice ? m_player->m_vrDevice->GetRoomFloorHeight() : 0.f;
+      s_selectedIndex = static_cast<int>(s_instances.size()) - 1;
       totalAfter = static_cast<int>(s_instances.size()) + (!isRoomMode ? 1 : 0);
-      PLOGI << std::format("Hologram of '{}' added, {} in the room", instance.model->hologram->m_name, s_instances.size());
+      PLOGI << std::format("Hologram of '{}' added to subRoom {}, {} in the holodeck", instance.model->hologram->m_name, targetSubRoom, s_instances.size());
    }
    s_roomDirty = true;
    SaveActiveRoom();
    if (totalAfter > softWarningCount)
-      Notify(std::format("Added ({}/{}) — {} performance may drop above {} machines", totalAfter, maxMachines, isMr ? "Mixed Reality" : "Room", softWarningCount), 4000);
+      Notify(std::format("Added ({}/{}) — {} performance may drop above {} machines", totalAfter, maxMachines, isMr ? "Mixed Reality" : "Holodeck", softWarningCount), 4000);
+   return true;
+}
+
+bool HologramRoom::RemoveAt(const size_t instanceIndex)
+{
+   string removedName;
+   {
+      const std::lock_guard lock(s_mutex);
+      if (instanceIndex >= s_instances.size())
+         return false;
+      const std::shared_ptr<Model> model = s_instances[instanceIndex].model;
+      if (model && model->hologram)
+         removedName = model->hologram->m_name;
+      s_instances.erase(s_instances.begin() + static_cast<ptrdiff_t>(instanceIndex));
+      if (model && std::ranges::none_of(s_instances, [&model](const Instance& instance) { return instance.model == model; }))
+         model->Release();
+      if (s_selectedIndex == static_cast<int>(instanceIndex))
+         s_selectedIndex = -1;
+      else if (s_selectedIndex > static_cast<int>(instanceIndex))
+         s_selectedIndex--;
+   }
+   s_roomDirty = true;
+   SaveActiveRoom();
+   if (!removedName.empty())
+      Notify(std::format("Removed {} from Holodeck", removedName), 2000);
    return true;
 }
 
 void HologramRoom::RemoveLast()
 {
+   size_t count = 0;
    {
       const std::lock_guard lock(s_mutex);
-      if (s_instances.empty())
-         return;
-      const std::shared_ptr<Model> model = s_instances.back().model;
-      s_instances.pop_back();
-      if (std::ranges::none_of(s_instances, [&model](const Instance& instance) { return instance.model == model; }))
-         model->Release();
+      count = s_instances.size();
    }
-   s_roomDirty = true;
-   SaveActiveRoom();
+   if (count > 0)
+      RemoveAt(count - 1);
 }
 
 void HologramRoom::RemoveAll()
@@ -326,6 +449,7 @@ void HologramRoom::RemoveAll()
       for (const Instance& instance : s_instances)
          instance.model->Release();
       s_instances.clear();
+      s_selectedIndex = -1;
    }
    s_roomDirty = true;
    SaveActiveRoom();
@@ -415,16 +539,19 @@ bool HologramRoom::LoadPersistentRoom(const string& roomId)
          old.model->Release();
       s_instances = std::move(newInstances);
       s_activeRoom = *manifest;
+      s_selectedIndex = -1;
       s_roomDirty = false;
    }
 
-   // Set VR passthrough according to room type (MR = passthrough on, Arcade = passthrough off)
-   // and hide any per-table embedded VR room so the Holodeck is shown instead
+   // Set VR passthrough according to room type (MR = passthrough on, Arcade = passthrough off),
+   // reset locomotion to Room 0 entrance, and hide any per-table embedded VR room so the Holodeck is shown instead
    if (m_player)
    {
       m_player->m_vrHideRoom = true;
       if (m_player->m_renderer)
          m_player->m_renderer->m_vrApplyColorKey = manifest->IsMixedReality();
+      if (m_player->m_vrDevice)
+         m_player->m_vrDevice->ResetLocomotion();
    }
 
    PLOGI << std::format("Loaded persistent room '{}' ({}, type={}): {} hologram(s)",
@@ -433,7 +560,7 @@ bool HologramRoom::LoadPersistentRoom(const string& roomId)
    {
       const size_t count = HologramRoom::GetCount();
       if (count == 0)
-         Notify(std::format("{} — Open Menu > Holograms to add machines", manifest->name), 5000);
+         Notify(std::format("{} — Open Menu > Holodeck & Holograms to add machines", manifest->name), 5000);
       else
          Notify(std::format("{} — {} machine(s). Point & pull Trigger to activate", manifest->name, count), 4000);
    }
@@ -519,7 +646,7 @@ bool HologramRoom::SaveActiveRoom()
          PersistentRoom::MachineEntry entry;
          entry.hologramFile = activeHolo.filename().string();
          entry.tablePath = table->m_filename.string();
-         entry.subRoom = 0;
+         entry.subRoom = manifest.IsVirtualArcade() ? ArcadeEnvironment::GetSubRoomAt(center.x * VPUToMeters, center.z * VPUToMeters) : 0;
          entry.placement.x = -100.f * center.x * VPUToMeters;
          entry.placement.y = -100.f * center.z * VPUToMeters;
          entry.placement.yaw = RADTOANG(atan2f(-right.z, right.x));
@@ -616,6 +743,7 @@ vector<HologramRoom::SwitchTarget> HologramRoom::GetSwitchTargets() const
    struct Entry
    {
       size_t index;
+      int subRoom;
       std::shared_ptr<Model> model;
    };
    vector<Entry> entries;
@@ -623,7 +751,7 @@ vector<HologramRoom::SwitchTarget> HologramRoom::GetSwitchTargets() const
       const std::lock_guard lock(s_mutex);
       entries.reserve(s_instances.size());
       for (size_t i = 0; i < s_instances.size(); i++)
-         entries.push_back({ i, s_instances[i].model });
+         entries.push_back({ i, s_instances[i].subRoom, s_instances[i].model });
    }
 
    for (const Entry& entry : entries)
@@ -640,9 +768,25 @@ vector<HologramRoom::SwitchTarget> HologramRoom::GetSwitchTargets() const
       target.name = entry.model->hologram->m_name;
       target.tablePath = entry.model->tablePath;
       target.isCurrentTable = !currentStem.empty() && lowerCase(entry.model->path.stem().string()) == currentStem;
+      target.subRoom = entry.subRoom;
       targets.push_back(std::move(target));
    }
    return targets;
+}
+
+std::optional<HologramRoom::SwitchTarget> HologramRoom::GetSelectedTarget() const
+{
+   int sel = -1;
+   {
+      const std::lock_guard lock(s_mutex);
+      sel = s_selectedIndex;
+   }
+   if (sel < 0)
+      return std::nullopt;
+   for (const SwitchTarget& target : GetSwitchTargets())
+      if (target.instanceIndex == static_cast<size_t>(sel))
+         return target;
+   return std::nullopt;
 }
 
 bool HologramRoom::SwitchTo(const size_t instanceIndex)
@@ -957,14 +1101,37 @@ void HologramRoom::Model::UpdateDisplay(const size_t sample)
 void HologramRoom::Render(Renderer* const renderer)
 {
    const std::lock_guard lock(s_mutex);
-   m_player->m_vrDevice->SetSceneRange(s_instances.empty() ? 0.f : 15.f);
-   s_shown = !s_instances.empty();
+   const bool isArcade = s_activeRoom.has_value() && s_activeRoom->IsVirtualArcade();
+   m_player->m_vrDevice->SetSceneRange((s_instances.empty() && !isArcade) ? 0.f : 18.f);
+   s_shown = !s_instances.empty() || isArcade;
    s_drawnTriangles = 0;
-   if (s_instances.empty() || !IsSupported())
+   if (!IsSupported() || (s_instances.empty() && !isArcade))
       return;
    RenderDevice* const rd = renderer->m_renderDevice;
    Shader* const shader = rd->m_basicShader;
    const double time = static_cast<double>(usec()) * 1e-6;
+
+   renderer->SetTrackingReference();
+
+   int viewerSubRoom = 0;
+   if (isArcade)
+   {
+      const float floorHeight = m_player->m_vrDevice->GetRoomFloorHeight();
+      s_arcadeEnv.Render(renderer, floorHeight);
+      Vertex3Ds tpOrigin, tpTarget;
+      bool tpValid = false;
+      if (m_player->m_vrDevice->GetTeleportArc(tpOrigin, tpTarget, tpValid))
+         s_arcadeEnv.RenderTeleportArc(renderer, tpOrigin, tpTarget, tpValid, floorHeight);
+      const Vertex3Ds headPos = m_player->m_vrDevice->GetWorldHeadPosition();
+      viewerSubRoom = ArcadeEnvironment::GetSubRoomAt(headPos.x, headPos.z);
+   }
+
+   if (s_instances.empty())
+   {
+      rd->ResetRenderState();
+      renderer->SetSpaceReference(PartGroupData::SpaceReference::SR_PLAYFIELD, true);
+      return;
+   }
 
    struct Visible
    {
@@ -972,10 +1139,11 @@ void HologramRoom::Render(Renderer* const renderer)
       float distance; // Meters, at real size
       float angle; // From the direction the head is looking to, in degrees
    };
-   renderer->SetTrackingReference();
    vector<Visible> visible;
    for (Instance& instance : s_instances)
    {
+      if (isArcade && !ArcadeEnvironment::IsSubRoomVisible(viewerSubRoom, instance.subRoom))
+         continue;
       if (!instance.model->Setup(renderer))
          continue;
       // Skip the ones which are out of view
@@ -1065,7 +1233,6 @@ void HologramRoom::Render(Renderer* const renderer)
    }
    const std::shared_ptr<Sampler> environment = s_holodeckEnvTex ? rd->m_texMan.LoadTexture(s_holodeckEnvTex.get(), false) : renderer->GetEnvironment();
    const std::shared_ptr<Sampler> radiance = s_holodeckRadianceTex ? rd->m_texMan.LoadTexture(s_holodeckRadianceTex.get(), false) : renderer->GetEnvironmentRadiance();
-   const bool isArcade = s_activeRoom.has_value() && s_activeRoom->IsVirtualArcade();
    const float surfaceLight = isArcade ? 0.28f : 0.50f;
    const float envScale = isArcade ? 0.85f : 1.60f;
    const float otherLight = max(0.f, surfaceLight - envScale * s_holodeckEnvIrradiance); // Lamps above the table
@@ -1252,6 +1419,8 @@ void HologramRoom::UpdateGrab(const bool grabEnabled, const bool allowPointActiv
       if (pointed && !hands[hand].holding)
       {
          pointed->pointed = true;
+         if (pointedIndex >= 0)
+            s_selectedIndex = pointedIndex;
          if (allowPointActivate && pointed->model && pointed->model->hologram)
          {
             if (s_pointedName.empty())
@@ -1266,6 +1435,7 @@ void HologramRoom::UpdateGrab(const bool grabEnabled, const bool allowPointActiv
    bool holdingAny = false;
    if (grabEnabled)
    {
+      const bool isArcade = s_activeRoom.has_value() && s_activeRoom->IsVirtualArcade();
       for (Instance& instance : s_instances)
       {
          VRTableGrab::Hand own[2] = { hands[0], hands[1] };
@@ -1275,7 +1445,11 @@ void HologramRoom::UpdateGrab(const bool grabEnabled, const bool allowPointActiv
          geometry.hasFloor = hasFloor;
          geometry.floor = floor;
          if (instance.grab.Update(own, geometry, instance.placement))
+         {
             anyMovedDuringGrab = true;
+            if (isArcade)
+               instance.subRoom = ArcadeEnvironment::GetSubRoomAt(-0.01f * instance.placement.x, -0.01f * instance.placement.y);
+         }
          holdingAny |= instance.grab.IsHolding();
       }
       for (int hand = 0; hand < 2; hand++)

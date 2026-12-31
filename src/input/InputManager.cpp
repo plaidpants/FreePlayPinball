@@ -12,6 +12,9 @@
 #include "parts/ball.h"
 #include "physics/cabinet/NudgeHandler.h"
 #include "renderer/VRDevice.h"
+#ifdef ENABLE_XR
+#include "core/HologramRoom.h"
+#endif
 #include "ui/live/LiveUI.h"
 
 #include "ScanCodes.h"
@@ -156,7 +159,7 @@ void InputManager::StartVRTableMove()
       return;
    m_player->m_vrDevice->ToggleViewAdjustMode(VRDevice::ViewAdjustMode::PositionAngle);
    m_vrViewAdjustNotificationId = m_player->m_liveUI->PushNotification(
-      "Hold the table with a grip to move and turn it, with both to change its size too.\nIt snaps to the floor and to its real size. Point at a hologram to move it instead. Open the menu to finish"s, 600000, m_vrViewAdjustNotificationId);
+      "Move Mode ON — Point & hold Grip to move/turn, both Grips to scale. Press Y or open Menu to finish"s, 600000, m_vrViewAdjustNotificationId);
 }
 #endif
 
@@ -1070,8 +1073,22 @@ void InputManager::CreateInputActions()
    m_vrViewCenterActionId = vrCenter->GetActionId();
    m_vrViewUpActionId = vrUp;
    m_vrViewDownActionId = vrDown;
-   m_vrViewAwayActionId = vrFront; // Offsetting the table to the front moves the player away from it (VR controllers X button)
    #ifdef ENABLE_XR
+   m_vrViewAwayActionId = AddAction(std::make_unique<InputAction>(this, "VRWalkMode"s, "Toggle Virtual Arcade Walk / Play mode"s, ""s,
+      [this](InputAction& action, bool wasPressed, bool isPressed)
+      {
+         if (!isPressed || wasPressed || !m_player->IsVR() || m_player->m_liveUI->IsInGameUIOpened())
+            return;
+         if (m_player->IsRoomMode())
+            return;
+         const std::optional<PersistentRoom::Manifest> activeRoom = HologramRoom::GetActiveRoom();
+         if (!activeRoom.has_value() || !activeRoom->IsVirtualArcade())
+            return;
+         const bool walkMode = m_player->m_vrDevice->ToggleWalkMode();
+         m_vrViewAdjustNotificationId = m_player->m_liveUI->PushNotification(walkMode
+               ? "Walk Mode — Use sticks to move & turn, Trigger to activate a machine (X to play)"s
+               : "Play Mode — Sticks control nudge & plunger (X to walk)"s, 2500, m_vrViewAdjustNotificationId);
+      }))->GetActionId();
    auto vrControllerCalibration = AddAction(std::make_unique<InputAction>(this, "VRControllerCalibration"s, "Align VR view using controllers"s, ""s,
       [this](InputAction& action, bool wasPressed, bool isPressed)
       {
@@ -1085,15 +1102,15 @@ void InputManager::CreateInputActions()
          #endif
       }));
    m_vrControllerViewCenteringActionId = vrControllerCalibration->GetActionId();
-   m_vrViewAdjustActionId = AddAction(std::make_unique<InputAction>(this, "VRViewAdjust"s, "Adjust VR table size and distance"s, ""s,
+   m_vrViewAdjustActionId = AddAction(std::make_unique<InputAction>(this, "VRViewAdjust"s, "Toggle VR Move Mode"s, ""s,
       [this](InputAction& action, bool wasPressed, bool isPressed)
       {
-         if (!isPressed || !m_player->IsVR() || m_player->m_liveUI->IsInGameUIOpened())
+         if (!isPressed || wasPressed || !m_player->IsVR() || m_player->m_liveUI->IsInGameUIOpened())
             return;
-         const bool enabled = m_player->m_vrDevice->ToggleViewAdjustMode(VRDevice::ViewAdjustMode::SizeDistance) != VRDevice::ViewAdjustMode::None;
+         const bool enabled = m_player->m_vrDevice->ToggleViewAdjustMode(VRDevice::ViewAdjustMode::PositionAngle) != VRDevice::ViewAdjustMode::None;
          m_vrViewAdjustNotificationId = m_player->m_liveUI->PushNotification(enabled
-               ? "Hold the table with a grip to move and turn it, with both to change its size too.\nLeft stick = distance, right stick = size. Press again to finish"s
-               : "Table size and position saved"s, enabled ? 600000 : 2000, m_vrViewAdjustNotificationId);
+               ? "Move Mode ON — Point & hold Grip to move/turn, both Grips to scale. Press Y to finish"s
+               : "Move Mode OFF — Layout saved"s, enabled ? 600000 : 2000, m_vrViewAdjustNotificationId);
       }))->GetActionId();
    m_vrRoomActionId = AddAction(std::make_unique<InputAction>(this, "VRRoom"s, "Change VR room"s, ""s,
       [this](InputAction& action, bool wasPressed, bool isPressed)
@@ -1103,10 +1120,10 @@ void InputManager::CreateInputActions()
          const string room = m_player->m_ptable->CycleVRRoom();
          m_vrViewAdjustNotificationId = m_player->m_liveUI->PushNotification(room.empty() ? "This table has no VR room option"s : "VR Room: " + room, 2000, m_vrViewAdjustNotificationId);
       }))->GetActionId();
-   m_vrChangeViewActionId = AddAction(std::make_unique<InputAction>(this, "VRChangeView"s, "Adjust VR table position and angle (long press to reset)"s, ""s,
+   m_vrChangeViewActionId = AddAction(std::make_unique<InputAction>(this, "VRChangeView"s, "Toggle VR Move Mode (long press to reset)"s, ""s,
       [this](InputAction& action, bool wasPressed, bool isPressed)
       {
-         // Short press toggles the adjust mode (on release), long press resets the view to the defaults (while still pressed)
+         // Short press toggles grip-only Move Mode (on release); long press resets active table view to defaults
          if (!m_player->IsVR() || m_player->m_liveUI->IsInGameUIOpened())
          {
             action.SetRepeatPeriod(-1);
@@ -1116,7 +1133,8 @@ void InputManager::CreateInputActions()
          if (isPressed && !wasPressed)
          {
             m_vrChangeViewLongPressed = false;
-            action.SetRepeatPeriod(700); // Called back while still pressed after the long press delay
+            if (!m_player->IsRoomMode())
+               action.SetRepeatPeriod(700); // Called back while still pressed after the long press delay
             return;
          }
          if (isPressed)
@@ -1132,9 +1150,11 @@ void InputManager::CreateInputActions()
             return;
          const bool enabled = m_player->m_vrDevice->ToggleViewAdjustMode(VRDevice::ViewAdjustMode::PositionAngle) != VRDevice::ViewAdjustMode::None;
          m_vrViewAdjustNotificationId = m_player->m_liveUI->PushNotification(enabled
-               ? "Hold the table with a grip to move and turn it, with both to change its size too.\nLeft stick = move left/right & up/down, right stick = horizontal & vertical angle. Press again to finish"s
-               : "Table position and angle saved"s, enabled ? 600000 : 2000, m_vrViewAdjustNotificationId);
+               ? "Move Mode ON — Point & hold Grip to move/turn, both Grips to scale. Press Y to finish"s
+               : "Move Mode OFF — Layout saved"s, enabled ? 600000 : 2000, m_vrViewAdjustNotificationId);
       }))->GetActionId();
+   #else
+   m_vrViewAwayActionId = vrFront;
    #endif
 
    AddAction(std::make_unique<InputAction>(this, "GenTournament"s, "Create Tournament File"s, keyMapping(SDL_SCANCODE_LALT) + " & " + keyMapping(SDL_SCANCODE_1),

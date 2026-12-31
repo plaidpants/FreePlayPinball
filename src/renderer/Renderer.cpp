@@ -3449,7 +3449,9 @@ void Renderer::RenderFrame()
 #if defined(ENABLE_XR) && defined(ENABLE_BGFX)
 bool Renderer::RenderHologramsForLoading()
 {
-   if (m_stereo3D != STEREO_VR || !g_pplayer->m_holograms || HologramRoom::GetCount() == 0)
+   const std::optional<PersistentRoom::Manifest> activeRoom = HologramRoom::GetActiveRoom();
+   const bool isArcade = activeRoom.has_value() && activeRoom->IsVirtualArcade();
+   if (m_stereo3D != STEREO_VR || !g_pplayer->m_holograms || (HologramRoom::GetCount() == 0 && !isArcade))
       return false;
 
    RenderTarget* const output = m_renderDevice->GetOutputBackBuffer();

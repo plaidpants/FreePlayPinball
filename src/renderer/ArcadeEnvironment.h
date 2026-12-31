@@ -1,0 +1,61 @@
+// license:GPLv3+
+
+#pragma once
+
+#include "math/matrix.h"
+
+#include <memory>
+
+class BaseTexture;
+class MeshBuffer;
+class Renderer;
+
+// Procedural 3-sub-room Virtual Arcade Holodeck environment (glow-in-the-dark neon carpet,
+// dark walls with neon trim strips, and framed retro arcade posters).
+// Designed with an L-shaped offset-doorway floorplan so Room 0 and Room 2 mutually occlude
+// each other (max 4 pinball machines per sub-room, zero loading between rooms).
+class ArcadeEnvironment final
+{
+public:
+   static constexpr int NumSubRooms = 3;
+   static constexpr int MaxMachinesPerSubRoom = 4;
+   static constexpr float CeilingHeight = 2.95f; // Meters
+
+   struct RoomBounds
+   {
+      float minX, maxX;
+      float minZ, maxZ;
+   };
+
+   // Floorplan bounds (meters, tracking/world space)
+   static RoomBounds GetSubRoomBounds(int subRoom);
+   static int GetSubRoomAt(float x, float z);
+   static bool IsSubRoomVisible(int viewerSubRoom, int targetSubRoom);
+   static bool IsWalkable(float x, float z, float margin = 0.35f);
+   // Clamps/slides a target (x, z) position inside the walkable 3-room arcade floorplan
+   static void ClampWalkable(float fromX, float fromZ, float& toX, float& toZ, float margin = 0.35f);
+
+   // Renders the Virtual Arcade geometry (carpet, walls, ceiling, neon trim, posters) in tracking space
+   void Render(Renderer* renderer, float floorHeightCm);
+   void Release();
+
+   // Optional teleport arc + landing ring preview (in tracking/world space, meters)
+   void RenderTeleportArc(Renderer* renderer, const Vertex3Ds& origin, const Vertex3Ds& target, bool valid, float floorHeightCm);
+
+private:
+   void EnsureResources(Renderer* renderer);
+   void BuildTextures();
+   void BuildMeshes(Renderer* renderer);
+
+   std::shared_ptr<BaseTexture> m_carpetTex;
+   std::shared_ptr<BaseTexture> m_wallTex;
+   std::shared_ptr<BaseTexture> m_neonTex;
+   std::shared_ptr<BaseTexture> m_posterAtlasTex;
+
+   std::shared_ptr<MeshBuffer> m_floorMesh;
+   std::shared_ptr<MeshBuffer> m_wallMesh;
+   std::shared_ptr<MeshBuffer> m_neonMesh;
+   std::shared_ptr<MeshBuffer> m_posterMesh;
+   std::shared_ptr<MeshBuffer> m_teleportMesh;
+   void* m_builtForDevice = nullptr;
+};

@@ -21,6 +21,15 @@ private:
    bool m_wasBusy = false;
 };
 
+class OpenTablePage final : public InGameUIPage
+{
+public:
+   OpenTablePage();
+
+private:
+   void BuildPage() override;
+};
+
 }
 
 #endif

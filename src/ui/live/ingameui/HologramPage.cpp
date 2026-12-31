@@ -28,6 +28,8 @@ void HologramPage::Render(const float elapsedS)
 void HologramPage::BuildPage()
 {
    HologramRoom* const room = m_player->m_holograms.get();
+   PLOGI << std::format("HologramPage::BuildPage() room={} supported={} roomMode={}",
+      room != nullptr, HologramRoom::IsSupported(), m_player->IsRoomMode());
    if (room == nullptr || !HologramRoom::IsSupported())
    {
       AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Info, "Holograms are not available on this device"s));
@@ -51,6 +53,52 @@ void HologramPage::BuildPage()
          {
             m_player->m_liveUI->PushNotification(room->SaveActiveRoom() ? "Holodeck layout saved"s : "Could not save Holodeck layout"s, 2000);
          }));
+
+      if (activeRoom->IsVirtualArcade() && m_player->m_vrDevice)
+      {
+         VRDevice* const vr = m_player->m_vrDevice;
+         const Vertex3Ds head = vr->GetWorldHeadPosition();
+         const int curSubRoom = ArcadeEnvironment::GetSubRoomAt(head.x, head.z);
+         static constexpr const char* subRoomNames[ArcadeEnvironment::NumSubRooms] = { "Main Hall", "East Wing", "VIP Back Room" };
+         AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Info,
+            std::format("Current Room: {} ({}/{})  |  Main {}/4, East {}/4, VIP {}/4",
+               subRoomNames[curSubRoom], room->GetSubRoomMachineCount(curSubRoom), ArcadeEnvironment::MaxMachinesPerSubRoom,
+               room->GetSubRoomMachineCount(0), room->GetSubRoomMachineCount(1), room->GetSubRoomMachineCount(2))));
+
+         const bool isTeleport = vr->GetLocomotionMoveMode() == VRDevice::LocomotionMoveMode::Teleport;
+         AddItem(std::make_unique<InGameUIItem>(
+            std::format("Movement: {}", isTeleport ? "Teleport Arc" : "Smooth Motion"),
+            "Left stick movement in the Virtual Arcade (press X while playing to toggle Walk / Play mode)"s,
+            [this, vr]()
+            {
+               const auto next = vr->GetLocomotionMoveMode() == VRDevice::LocomotionMoveMode::Teleport
+                  ? VRDevice::LocomotionMoveMode::Smooth
+                  : VRDevice::LocomotionMoveMode::Teleport;
+               vr->SetLocomotionMoveMode(next);
+               RequestRebuild();
+            }));
+
+         const bool isSnapTurn = vr->GetLocomotionTurnMode() == VRDevice::LocomotionTurnMode::Snap;
+         AddItem(std::make_unique<InGameUIItem>(
+            std::format("Turning: {}", isSnapTurn ? "Snap Turn (45 deg)" : "Smooth Turn"),
+            "Right stick turning in the Virtual Arcade"s,
+            [this, vr]()
+            {
+               const auto next = vr->GetLocomotionTurnMode() == VRDevice::LocomotionTurnMode::Snap
+                  ? VRDevice::LocomotionTurnMode::Smooth
+                  : VRDevice::LocomotionTurnMode::Snap;
+               vr->SetLocomotionTurnMode(next);
+               RequestRebuild();
+            }));
+
+         AddItem(std::make_unique<InGameUIItem>("Return to Arcade Entrance"s,
+            "Reset your position back to the Main Hall entrance"s,
+            [this, vr]()
+            {
+               vr->ResetLocomotion();
+               m_player->m_liveUI->HideUI();
+            }));
+      }
    }
    else
    {
@@ -76,7 +124,7 @@ void HologramPage::BuildPage()
    {
       AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Header, "Active Machine"s));
       AddItem(std::make_unique<InGameUIItem>("Deactivate Machine"s,
-         "Cleanly shut down this machine (saving high scores) and return to browsing the room as holograms"s,
+         "Cleanly shut down this machine (saving high scores) and return to browsing the Holodeck as holograms"s,
          [this, room]()
          {
             m_player->m_liveUI->HideUI();
@@ -94,23 +142,47 @@ void HologramPage::BuildPage()
             }));
    }
 
-   AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Header, "Add to the room"s));
+   // Selected hologram quick actions (whichever hologram you last pointed at)
+   if (const std::optional<HologramRoom::SwitchTarget> selected = room->GetSelectedTarget(); selected.has_value())
+   {
+      AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Header, "Selected: "s + selected->name));
+      if (!selected->tablePath.empty() && !selected->isCurrentTable)
+      {
+         AddItem(std::make_unique<InGameUIItem>((isRoomMode ? "Activate "s : "Switch to "s) + selected->name,
+            "Activate and play this selected machine in its current spot (or point at it and pull Trigger)"s,
+            [this, room, index = selected->instanceIndex]()
+            {
+               m_player->m_liveUI->HideUI();
+               room->SwitchTo(index);
+            }));
+      }
+      AddItem(std::make_unique<InGameUIItem>("Remove "s + selected->name,
+         "Remove this selected hologram from the Holodeck. Its recording is kept"s,
+         [this, room, index = selected->instanceIndex]()
+         {
+            room->RemoveAt(index);
+            RequestRebuild();
+         }));
+   }
+
+   AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Header, "Add to Holodeck"s));
    const vector<HologramRoom::Recording> recordings = HologramRoom::GetRecordings();
    if (recordings.empty())
       AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Info, HologramRoom::HasOldRecordings() ? "Recordings made with a previous test version can not be used anymore: record them again"s : "Nothing was recorded yet"s));
    for (const HologramRoom::Recording& recording : recordings)
-      AddItem(std::make_unique<InGameUIItem>("Add "s + recording.name, "Select to add a hologram of this table to this room"s,
+      AddItem(std::make_unique<InGameUIItem>("Add "s + recording.name, "Select to add a hologram of this table to this Holodeck"s,
          [this, room, path = recording.path]()
          {
             if (room->Add(path))
-               m_player->m_liveUI->PushNotification(std::format("Added, {} in the room", HologramRoom::GetCount()), 2500);
+               m_player->m_liveUI->PushNotification(std::format("Added, {} in the Holodeck", HologramRoom::GetCount()), 2500);
             RequestRebuild();
          }));
 
    if (const size_t count = HologramRoom::GetCount(); count > 0)
    {
-      AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Header, std::format("In the room: {}", count)));
-      for (const HologramRoom::SwitchTarget& target : room->GetSwitchTargets())
+      AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Header, std::format("In this Holodeck ({})", count)));
+      const vector<HologramRoom::SwitchTarget> targets = room->GetSwitchTargets();
+      for (const HologramRoom::SwitchTarget& target : targets)
       {
          if (target.tablePath.empty() || target.isCurrentTable)
             continue;
@@ -122,32 +194,78 @@ void HologramPage::BuildPage()
                room->SwitchTo(index);
             }));
       }
-      if (!isRoomMode)
-      {
-         AddItem(std::make_unique<InGameUIItem>("Move"s, "Select, then point at a hologram and hold a grip to move and turn it, or both to change its size.\nThe table is moved in the same way. Open the menu again to finish"s,
-            [this]()
-            {
-               m_player->m_liveUI->HideUI();
-               m_player->m_pininput.StartVRTableMove();
-            }));
-      }
-      AddItem(std::make_unique<InGameUIItem>("Place All on Floor"s, "Stand all holograms in the room level on the floor"s,
+      AddItem(std::make_unique<InGameUIItem>("Move Mode (Y Button)"s,
+         "Enable Move Mode, then point at any machine and hold Grip to move/turn it, or both Grips to scale. Press Y or open Menu to finish"s,
+         [this]()
+         {
+            m_player->m_liveUI->HideUI();
+            m_player->m_pininput.StartVRTableMove();
+         }));
+      AddItem(std::make_unique<InGameUIItem>("Place All on Floor"s, "Stand all holograms in the Holodeck level on the floor"s,
          [this]()
          {
             HologramRoom::PlaceAllOnFloor(m_player->m_vrDevice->GetRoomFloorHeight());
             m_player->m_liveUI->PushNotification("All holograms placed on the floor"s, 2000);
          }));
-      AddItem(std::make_unique<InGameUIItem>("Remove the Last One"s, "Select to remove the last hologram which was added. Its recording is kept"s,
-         [this, room]()
-         {
-            room->RemoveLast();
-            RequestRebuild();
-         }));
-      AddItem(std::make_unique<InGameUIItem>("Remove All"s, "Select to remove all the holograms from the room. Their recordings are kept"s,
+
+      AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Header, "Remove Machine"s));
+      for (const HologramRoom::SwitchTarget& target : targets)
+      {
+         AddItem(std::make_unique<InGameUIItem>("Remove "s + target.name,
+            "Remove this hologram from the Holodeck. Its recording is kept"s,
+            [this, room, index = target.instanceIndex]()
+            {
+               room->RemoveAt(index);
+               RequestRebuild();
+            }));
+      }
+      AddItem(std::make_unique<InGameUIItem>("Remove All"s, "Remove all holograms from this Holodeck. Their recordings are kept"s,
          [this, room]()
          {
             room->RemoveAll();
             RequestRebuild();
+         }));
+   }
+
+   AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Header, "Table Library"s));
+   AddItem(std::make_unique<InGameUIItem>("Open Any Table (Play / Record)..."s,
+      "Launch any .vpx table from your library without leaving VR so you can play it or record a new hologram"s,
+      "vr/open_table"s));
+}
+
+OpenTablePage::OpenTablePage()
+   : InGameUIPage("Open Table (Play / Record)"s, "Select any table from your library to launch it without leaving VR"s, SaveMode::None)
+{
+}
+
+void OpenTablePage::BuildPage()
+{
+   HologramRoom* const room = m_player->m_holograms.get();
+   if (room == nullptr)
+   {
+      AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Info, "Holograms are not available on this device"s));
+      return;
+   }
+
+   const vector<HologramRoom::TableEntry> tables = HologramRoom::GetAllTables();
+   if (tables.empty())
+   {
+      AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Info, "No .vpx tables found in your Tables folder"s));
+      return;
+   }
+
+   AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Header, std::format("Tables ({})", tables.size())));
+   for (const HologramRoom::TableEntry& t : tables)
+   {
+      const string label = t.hasHologram ? t.name : (t.name + " [No Hologram]"s);
+      const string desc = t.hasHologram
+         ? "Open this table to play or re-record its hologram"s
+         : "Open this table so you can record its hologram and add it to a Holodeck"s;
+      AddItem(std::make_unique<InGameUIItem>(label, desc,
+         [this, room, path = t.path]()
+         {
+            m_player->m_liveUI->HideUI();
+            room->OpenTable(path);
          }));
    }
 }

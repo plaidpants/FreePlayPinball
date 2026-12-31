@@ -176,15 +176,14 @@ public:
          map.MapAction(ButtonMapping::Create(m_joyId, 17, 0.3f), m_pininput->GetRightFlipperActionId());
          map.MapAction(ButtonMapping::Create(m_joyId, 16, 0.6f), m_pininput->GetStagedLeftFlipperActionId());
          map.MapAction(ButtonMapping::Create(m_joyId, 17, 0.6f), m_pininput->GetStagedRightFlipperActionId());
-         map.MapAction(ButtonMapping::Create(m_joyId, 12), m_pininput->GetVRViewAdjustActionId()); // Left Thumbstick click (toggle table size & distance adjustment with the sticks; view recentering and controller view centering are not mapped)
          map.MapAction(ButtonMapping::Create(m_joyId, 13), m_pininput->GetLaunchBallActionId()); // Right Thumbstick click
          map.MapAction(ButtonMapping::Create(m_joyId, 4), m_pininput->GetLeftMagnaActionId()); // Squeeze
          map.MapAction(ButtonMapping::Create(m_joyId, 5), m_pininput->GetRightMagnaActionId());
          map.MapAction(ButtonMapping::Create(m_joyId, 11), m_pininput->GetAddCreditActionId(0)); // Right buttons
          map.MapAction(ButtonMapping::Create(m_joyId, 10), m_pininput->GetStartActionId());
          map.MapAction(ButtonMapping::Create(m_joyId, 2), m_pininput->GetOpenInGameUIActionId()); // Left menu button (long press = coin door)
-         map.MapAction(ButtonMapping::Create(m_joyId, 9), m_pininput->GetVRChangeViewActionId()); // Left Y button (toggle table position & angle adjustment with the sticks)
-         map.MapAction(ButtonMapping::Create(m_joyId, 8), m_pininput->GetVRViewAwayActionId()); // Left X button (no direct exit, quitting is done through the in-game UI)
+         map.MapAction(ButtonMapping::Create(m_joyId, 9), m_pininput->GetVRChangeViewActionId()); // Left Y button (toggle Move Mode)
+         map.MapAction(ButtonMapping::Create(m_joyId, 8), m_pininput->GetVRViewAwayActionId()); // Left X button (toggle Virtual Arcade Walk / Play mode)
          map.MapAction(ButtonMapping::Create(m_joyId, 21, -0.9f, true), m_pininput->GetUIDownActionId()); // Left vertical stick
          map.MapAction(ButtonMapping::Create(m_joyId, 21, 0.9f), m_pininput->GetUIUpActionId());
          map.MapAction(ButtonMapping::Create(m_joyId, 22, -0.9f, true), m_pininput->GetUILeftActionId()); // Right horizontal stick
@@ -262,7 +261,7 @@ public:
             xrGetActionStateFloat(m_session, &getInfo, &state);
 
             float value = state.currentState;
-            // Always track analog triggers (16=left, 17=right) and grips for room interactions
+            // Always track analog triggers (16=left, 17=right), grips, and sticks for room interactions & locomotion
             if (state.isActive)
             {
                if (t.pinInputId == 16)
@@ -271,6 +270,12 @@ public:
                   m_triggers[1] = value > (m_triggers[1].load() ? 0.4f : 0.6f);
                if (t.gripHand >= 0)
                   m_grips[t.gripHand] = value > (m_grips[t.gripHand].load() ? 0.4f : 0.6f);
+               if (t.viewAdjustAxis >= 0)
+                  m_sticks[t.viewAdjustAxis] = value;
+            }
+            else if (t.viewAdjustAxis >= 0)
+            {
+               m_sticks[t.viewAdjustAxis] = 0.f;
             }
 
             if (m_viewAdjustHandler && t.viewAdjustAxis >= 0)
@@ -337,6 +342,7 @@ public:
    bool IsViewAdjustGripHeld(const int hand) const { return m_viewAdjustGrips[hand]; }
    bool IsGripHeld(const int hand) const { return m_grips[hand]; }
    bool IsTriggerHeld(const int hand) const { return m_triggers[hand]; }
+   float GetStickAxis(const int axis) const { return (axis >= 0 && axis < 4) ? m_sticks[axis].load() : 0.f; }
    void SetGameplayInputEnabled(const bool enabled) { m_gameplayInputEnabled = enabled; }
    void SetUIOpen(const bool open) { m_uiOpen = open; }
 
@@ -422,6 +428,7 @@ private:
    std::atomic<bool> m_viewAdjustGrips[2] = { false, false };
    std::atomic<bool> m_grips[2] = { false, false };
    std::atomic<bool> m_triggers[2] = { false, false };
+   std::atomic<float> m_sticks[4] = { 0.f, 0.f, 0.f, 0.f };
    std::atomic<bool> m_gameplayInputEnabled = true;
    std::atomic<bool> m_uiOpen = false;
    bool m_wasGameplayAllowed = true;

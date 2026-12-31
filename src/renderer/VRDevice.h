@@ -222,6 +222,19 @@ private:
 
 #ifdef ENABLE_XR
 public:
+   enum class LocomotionMoveMode { Teleport = 0, Smooth = 1 };
+   enum class LocomotionTurnMode { Snap = 0, Smooth = 1 };
+   LocomotionMoveMode GetLocomotionMoveMode() const { return m_locomotionMoveMode.load(); }
+   void SetLocomotionMoveMode(LocomotionMoveMode mode) { m_locomotionMoveMode = mode; }
+   LocomotionTurnMode GetLocomotionTurnMode() const { return m_locomotionTurnMode.load(); }
+   void SetLocomotionTurnMode(LocomotionTurnMode mode) { m_locomotionTurnMode = mode; }
+   void ResetLocomotion() { m_locomotionResetRequested = true; }
+   bool ToggleWalkMode() { const bool next = !m_walkModeOverride.load(); m_walkModeOverride = next; return next; }
+   bool IsWalkMode() const { return m_walkModeOverride.load(); }
+   void SetWalkMode(bool walk) { m_walkModeOverride = walk; }
+   Vertex3Ds GetWorldHeadPosition() const { return m_uiHead.m_position; }
+   bool GetTeleportArc(Vertex3Ds& origin, Vertex3Ds& target, bool& valid) const;
+
    int GetDisplayRefreshRateMode() const { return m_displayRefreshRateMode; }
    void SetDisplayRefreshRateMode(int mode);
    // Mixed reality (Meta Quest passthrough behind the rendered scene, the scene background being transparent)
@@ -364,6 +377,24 @@ private:
    std::atomic<bool> m_grabEnabled = false; // In the view adjust modes, the table is moved by holding it with the grips
    VRTableGrab m_tableGrab; // Render thread
    void UpdateTableGrab(); // Render thread
+   std::atomic<LocomotionMoveMode> m_locomotionMoveMode = LocomotionMoveMode::Teleport;
+   std::atomic<LocomotionTurnMode> m_locomotionTurnMode = LocomotionTurnMode::Snap;
+   std::atomic<bool> m_locomotionResetRequested = false;
+   float m_locomotionX = 0.f; // World X offset in meters (Virtual Arcade only)
+   float m_locomotionZ = 0.f; // World Z offset in meters (Virtual Arcade only)
+   float m_locomotionYaw = 0.f; // World yaw offset in radians (Virtual Arcade only)
+   uint64_t m_locomotionLastUs = 0;
+   bool m_snapTurnLatch = false;
+   bool m_teleportAiming = false;
+   mutable std::mutex m_teleportMutex;
+   bool m_teleportArcActive = false;
+   Vertex3Ds m_teleportOrigin { 0.f, 0.f, 0.f };
+   Vertex3Ds m_teleportTarget { 0.f, 0.f, 0.f };
+   bool m_teleportValid = false;
+   bool m_inPlayZone = false;
+   std::atomic<bool> m_walkModeOverride = false;
+   XrPosef ApplyLocomotion(const XrPosef& rawPose) const;
+   void UpdateArcadeLocomotion(bool allowed, const XrPosef& rawHeadPose); // Render thread
    bool m_floorKnown = false; // Height 0 of the tracking space is the floor, as estimated by the headset
    float m_floorHeight = 0.f; // Measured height of the real floor in the tracking space, in cm
    float GetFloorHeight() const { return m_fitLockbar ? 0.f : m_floorHeight; } // When fitting a real lockbar, its height is the reference

@@ -79,7 +79,7 @@ void HomePage::BuildPage()
       if (m_player->m_vrDevice->IsFloorKnown())
          AddItem(std::make_unique<InGameUIItem>("Place on the Floor"s, "Select to stand the table on the real floor and make it level, without moving it sideways"s,
             [this]() { m_player->m_vrDevice->PlaceOnFloor(); }));
-      AddItem(std::make_unique<InGameUIItem>("Holograms"s, "Experimental: record this table, and add light copies of your tables to the room"s, "vr/holograms"s));
+      AddItem(std::make_unique<InGameUIItem>("Holodeck & Holograms"s, "Manage Mixed Reality and Virtual Arcade Holodecks, record holograms, and switch tables"s, "vr/holograms"s));
    }
    #endif
 

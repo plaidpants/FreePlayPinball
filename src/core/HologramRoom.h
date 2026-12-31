@@ -4,6 +4,7 @@
 
 #include "core/PersistentRoom.h"
 #include "math/matrix.h"
+#include "renderer/ArcadeEnvironment.h"
 #include "renderer/Hologram.h"
 #include "renderer/VRTableGrab.h"
 
@@ -41,10 +42,22 @@ public:
    };
    static vector<Recording> GetRecordings();
    static bool HasOldRecordings(); // Which can't be read by this version
+
+   struct TableEntry
+   {
+      std::filesystem::path path;
+      string name;
+      bool hasHologram = false;
+   };
+   static vector<TableEntry> GetAllTables();
+   bool OpenTable(const std::filesystem::path& tablePath);
+
    bool Add(const std::filesystem::path& path); // Next to the table (or in front of player in Room mode)
+   bool RemoveAt(size_t instanceIndex);
    void RemoveLast();
    void RemoveAll();
    static size_t GetCount();
+   int GetSubRoomMachineCount(int subRoom) const;
    static size_t GetTriangleCount() { return s_drawnTriangles; } // Drawn by the last frame
 
    // Persistent room management
@@ -63,8 +76,10 @@ public:
       string name;
       std::filesystem::path tablePath;
       bool isCurrentTable = false;
+      int subRoom = 0;
    };
    vector<SwitchTarget> GetSwitchTargets() const;
+   std::optional<SwitchTarget> GetSelectedTarget() const;
    bool SwitchTo(size_t instanceIndex);
    bool DeactivateActiveTable(); // Cleanly shut down active machine (saving high scores) and return to Room mode
    void OnTableLoaded(); // Removes the target hologram once the live table finished loading
@@ -122,7 +137,9 @@ private:
    static std::atomic<bool> s_roomDirty;
    static std::atomic<bool> s_skipSaveOnShutdown;
    static std::atomic<int> s_pendingActivateIndex;
+   static int s_selectedIndex;
    static string s_pointedName;
+   static ArcadeEnvironment s_arcadeEnv;
    static std::shared_ptr<class BaseTexture> s_holodeckEnvTex;
    static std::shared_ptr<class BaseTexture> s_holodeckRadianceTex;
    static float s_holodeckEnvIrradiance;

@@ -1,0 +1,708 @@
+// license:GPLv3+
+
+#include "core/stdafx.h"
+#include "ArcadeEnvironment.h"
+
+#if defined(ENABLE_XR) && defined(ENABLE_BGFX)
+
+#include "renderer/IndexBuffer.h"
+#include "renderer/MeshBuffer.h"
+#include "renderer/RenderDevice.h"
+#include "renderer/Renderer.h"
+#include "renderer/Shader.h"
+#include "renderer/VertexBuffer.h"
+#include "utils/basetexture.h"
+
+#include <cmath>
+
+namespace
+{
+
+constexpr float VPUToMeters = static_cast<float>(0.0254 * 1.0625 / 50.);
+
+// L-shaped 3-sub-room floorplan (meters):
+//   Room 0 (Main Hall):  X in [-3.5, +3.5], Z in [-3.8, +2.2]   (door East  at X=+3.5, Z in [-2.6, -0.8])
+//   Room 1 (East Wing):  X in [+3.5, +9.5], Z in [-3.8, +2.2]   (door South at Z=+2.2, X in [+6.2, +8.0])
+//   Room 2 (VIP Room):   X in [+3.5, +9.5], Z in [+2.2, +8.2]
+constexpr ArcadeEnvironment::RoomBounds kRooms[ArcadeEnvironment::NumSubRooms] = {
+   { -3.5f, 3.5f, -3.8f, 2.2f },
+   {  3.5f, 9.5f, -3.8f, 2.2f },
+   {  3.5f, 9.5f,  2.2f, 8.2f }
+};
+
+constexpr float kDoor01MinZ = -2.6f, kDoor01MaxZ = -0.8f; // On X = +3.5
+constexpr float kDoor12MinX =  6.2f, kDoor12MaxX =  8.0f; // On Z = +2.2
+constexpr float kDoorHeight =  2.45f;
+
+inline uint32_t PackRGBA(const int r, const int g, const int b, const int a = 255)
+{
+   return (static_cast<uint32_t>(clamp(a, 0, 255)) << 24)
+      | (static_cast<uint32_t>(clamp(b, 0, 255)) << 16)
+      | (static_cast<uint32_t>(clamp(g, 0, 255)) << 8)
+      | static_cast<uint32_t>(clamp(r, 0, 255));
+}
+
+inline void BlendPixel(vector<uint32_t>& px, const int w, const int h, const int x, const int y, const int r, const int g, const int b, const float alpha)
+{
+   const int wx = ((x % w) + w) % w;
+   const int wy = ((y % h) + h) % h;
+   const uint32_t dst = px[static_cast<size_t>(wy) * w + wx];
+   const int dr = static_cast<int>(dst & 0xFF);
+   const int dg = static_cast<int>((dst >> 8) & 0xFF);
+   const int db = static_cast<int>((dst >> 16) & 0xFF);
+   const float a = clamp(alpha, 0.f, 1.f);
+   px[static_cast<size_t>(wy) * w + wx] = PackRGBA(
+      static_cast<int>(dr * (1.f - a) + r * a),
+      static_cast<int>(dg * (1.f - a) + g * a),
+      static_cast<int>(db * (1.f - a) + b * a));
+}
+
+void DrawGlowDisc(vector<uint32_t>& px, const int w, const int h, const float cx, const float cy, const float radius, const int r, const int g, const int b, const float glowRadius)
+{
+   const int rad = static_cast<int>(ceilf(radius + glowRadius));
+   for (int dy = -rad; dy <= rad; dy++)
+      for (int dx = -rad; dx <= rad; dx++)
+      {
+         const float d = sqrtf(static_cast<float>(dx * dx + dy * dy));
+         if (d <= radius)
+            BlendPixel(px, w, h, static_cast<int>(cx) + dx, static_cast<int>(cy) + dy, r, g, b, 0.95f);
+         else if (d <= radius + glowRadius)
+         {
+            const float t = 1.f - (d - radius) / glowRadius;
+            BlendPixel(px, w, h, static_cast<int>(cx) + dx, static_cast<int>(cy) + dy, r, g, b, 0.45f * t * t);
+         }
+      }
+}
+
+void DrawGlowRing(vector<uint32_t>& px, const int w, const int h, const float cx, const float cy, const float radius, const float thickness, const int r, const int g, const int b)
+{
+   const int rad = static_cast<int>(ceilf(radius + thickness + 6.f));
+   for (int dy = -rad; dy <= rad; dy++)
+      for (int dx = -rad; dx <= rad; dx++)
+      {
+         const float d = fabsf(sqrtf(static_cast<float>(dx * dx + dy * dy)) - radius);
+         if (d <= thickness)
+            BlendPixel(px, w, h, static_cast<int>(cx) + dx, static_cast<int>(cy) + dy, r, g, b, 0.92f);
+         else if (d <= thickness + 5.f)
+         {
+            const float t = 1.f - (d - thickness) / 5.f;
+            BlendPixel(px, w, h, static_cast<int>(cx) + dx, static_cast<int>(cy) + dy, r, g, b, 0.4f * t * t);
+         }
+      }
+}
+
+void DrawGlowLine(vector<uint32_t>& px, const int w, const int h, const float x0, const float y0, const float x1, const float y1, const float thickness, const int r, const int g, const int b)
+{
+   const float dx = x1 - x0, dy = y1 - y0;
+   const int steps = max(1, static_cast<int>(ceilf(sqrtf(dx * dx + dy * dy) * 1.5f)));
+   for (int i = 0; i <= steps; i++)
+   {
+      const float t = static_cast<float>(i) / static_cast<float>(steps);
+      DrawGlowDisc(px, w, h, x0 + dx * t, y0 + dy * t, thickness, r, g, b, thickness * 1.6f);
+   }
+}
+
+struct MeshBuilder
+{
+   vector<Vertex3D_NoTex2> verts;
+   vector<unsigned int> indices;
+
+   void AddQuad(const Vertex3Ds& p0, const Vertex3Ds& p1, const Vertex3Ds& p2, const Vertex3Ds& p3,
+      const Vertex3Ds& n, const float u0, const float v0, const float u1, const float v1)
+   {
+      const unsigned int base = static_cast<unsigned int>(verts.size());
+      auto push = [&](const Vertex3Ds& p, const float u, const float v)
+      {
+         Vertex3D_NoTex2 vx {};
+         vx.x = p.x; vx.y = p.y; vx.z = p.z;
+         vx.nx = n.x; vx.ny = n.y; vx.nz = n.z;
+         vx.tu = u; vx.tv = v;
+         verts.push_back(vx);
+      };
+      push(p0, u0, v0);
+      push(p1, u1, v0);
+      push(p2, u1, v1);
+      push(p3, u0, v1);
+      indices.push_back(base + 0); indices.push_back(base + 1); indices.push_back(base + 2);
+      indices.push_back(base + 0); indices.push_back(base + 2); indices.push_back(base + 3);
+   }
+
+   std::shared_ptr<MeshBuffer> Build(RenderDevice* const rd, const string& name) const
+   {
+      if (verts.empty() || indices.empty())
+         return nullptr;
+      auto vb = std::make_shared<VertexBuffer>(rd, static_cast<unsigned int>(verts.size()), reinterpret_cast<const float*>(verts.data()), false, VertexFormat::VF_POS_NORMAL_TEX);
+      auto ib = std::make_shared<IndexBuffer>(rd, indices);
+      return std::make_shared<MeshBuffer>(name, vb, ib, true);
+   }
+};
+
+} // namespace
+
+ArcadeEnvironment::RoomBounds ArcadeEnvironment::GetSubRoomBounds(const int subRoom)
+{
+   return kRooms[clamp(subRoom, 0, NumSubRooms - 1)];
+}
+
+int ArcadeEnvironment::GetSubRoomAt(const float x, const float z)
+{
+   if (x < 3.5f)
+      return 0;
+   if (z < 2.2f)
+      return 1;
+   return 2;
+}
+
+bool ArcadeEnvironment::IsSubRoomVisible(const int viewerSubRoom, const int targetSubRoom)
+{
+   if (viewerSubRoom == targetSubRoom)
+      return true;
+   // L-shaped offset doorway occlusion: Room 0 and Room 2 cannot see each other
+   if ((viewerSubRoom == 0 && targetSubRoom == 2) || (viewerSubRoom == 2 && targetSubRoom == 0))
+      return false;
+   return true;
+}
+
+bool ArcadeEnvironment::IsWalkable(const float x, const float z, const float margin)
+{
+   // Inside any of the 3 rooms with wall margin
+   for (int i = 0; i < NumSubRooms; i++)
+   {
+      const RoomBounds& r = kRooms[i];
+      if (x >= r.minX + margin && x <= r.maxX - margin && z >= r.minZ + margin && z <= r.maxZ - margin)
+         return true;
+   }
+   // Doorway 0 <-> 1 (across X = +3.5)
+   if (x >= 3.5f - margin - 0.1f && x <= 3.5f + margin + 0.1f && z >= kDoor01MinZ + margin && z <= kDoor01MaxZ - margin)
+      return true;
+   // Doorway 1 <-> 2 (across Z = +2.2)
+   if (z >= 2.2f - margin - 0.1f && z <= 2.2f + margin + 0.1f && x >= kDoor12MinX + margin && x <= kDoor12MaxX - margin)
+      return true;
+   return false;
+}
+
+void ArcadeEnvironment::ClampWalkable(const float fromX, const float fromZ, float& toX, float& toZ, const float margin)
+{
+   if (IsWalkable(toX, toZ, margin))
+      return;
+   // Try sliding along X only, then Z only
+   if (IsWalkable(toX, fromZ, margin))
+   {
+      toZ = fromZ;
+      return;
+   }
+   if (IsWalkable(fromX, toZ, margin))
+   {
+      toX = fromX;
+      return;
+   }
+   toX = fromX;
+   toZ = fromZ;
+}
+
+void ArcadeEnvironment::Release()
+{
+   m_floorMesh = nullptr;
+   m_wallMesh = nullptr;
+   m_neonMesh = nullptr;
+   m_posterMesh = nullptr;
+   m_teleportMesh = nullptr;
+   m_builtForDevice = nullptr;
+}
+
+void ArcadeEnvironment::BuildTextures()
+{
+   // 1. Glow-in-the-dark retro neon arcade carpet (512x512 seamless)
+   if (!m_carpetTex)
+   {
+      constexpr int W = 512, H = 512;
+      vector<uint32_t> px(static_cast<size_t>(W) * H);
+      uint32_t rng = 0x5A17C0DEu;
+      auto nextRand = [&]()
+      {
+         rng ^= rng << 13;
+         rng ^= rng >> 17;
+         rng ^= rng << 5;
+         return static_cast<float>(rng & 0xFFFFu) / 65535.f;
+      };
+      // Deep midnight indigo-black carpet base with subtle textile weave
+      for (int y = 0; y < H; y++)
+      {
+         for (int x = 0; x < W; x++)
+         {
+            const int grain = static_cast<int>((nextRand() - 0.5f) * 8.f);
+            const int weave = ((x ^ y) & 2) ? 3 : 0;
+            px[static_cast<size_t>(y) * W + x] = PackRGBA(12 + weave + grain, 9 + weave + grain, 26 + weave + grain);
+         }
+      }
+      // Subtle dark purple/blue geometric grid dots
+      for (int gy = 32; gy < H; gy += 64)
+         for (int gx = 32; gx < W; gx += 64)
+            DrawGlowDisc(px, W, H, static_cast<float>(gx), static_cast<float>(gy), 2.5f, 80, 40, 175, 5.f);
+
+      // Neon rings (cyan, magenta, violet)
+      DrawGlowRing(px, W, H, 110.f, 120.f, 26.f, 3.2f, 0, 235, 255);
+      DrawGlowRing(px, W, H, 370.f, 340.f, 30.f, 3.2f, 255, 35, 185);
+      DrawGlowRing(px, W, H, 260.f, 85.f, 18.f, 2.5f, 180, 75, 255);
+      DrawGlowRing(px, W, H, 85.f, 410.f, 20.f, 2.5f, 255, 210, 30);
+
+      // Retro neon squiggles / zigzags
+      DrawGlowLine(px, W, H, 200.f, 210.f, 230.f, 180.f, 2.8f, 255, 40, 190);
+      DrawGlowLine(px, W, H, 230.f, 180.f, 260.f, 215.f, 2.8f, 255, 40, 190);
+      DrawGlowLine(px, W, H, 260.f, 215.f, 290.f, 185.f, 2.8f, 255, 40, 190);
+
+      DrawGlowLine(px, W, H, 390.f, 110.f, 430.f, 130.f, 2.5f, 0, 240, 255);
+      DrawGlowLine(px, W, H, 430.f, 130.f, 405.f, 165.f, 2.5f, 0, 240, 255);
+
+      DrawGlowLine(px, W, H, 160.f, 355.f, 205.f, 335.f, 2.5f, 255, 215, 25);
+      DrawGlowLine(px, W, H, 205.f, 335.f, 185.f, 385.f, 2.5f, 255, 215, 25);
+      DrawGlowLine(px, W, H, 185.f, 385.f, 160.f, 355.f, 2.5f, 255, 215, 25);
+
+      // Scattered neon arcade confetti & stars
+      const int colors[4][3] = { { 0, 245, 255 }, { 255, 40, 195 }, { 255, 220, 35 }, { 145, 85, 255 } };
+      for (int i = 0; i < 42; i++)
+      {
+         const float cx = nextRand() * W, cy = nextRand() * H;
+         const int* c = colors[i % 4];
+         DrawGlowDisc(px, W, H, cx, cy, 2.2f + nextRand() * 3.5f, c[0], c[1], c[2], 6.f);
+      }
+
+      BaseTexture::Update(m_carpetTex, W, H, BaseTexture::SRGBA, px.data());
+      if (m_carpetTex)
+         m_carpetTex->SetIsOpaque(true);
+   }
+
+   // 2. Dark arcade walls & ceiling (256x256 seamless)
+   if (!m_wallTex)
+   {
+      constexpr int W = 256, H = 256;
+      vector<uint32_t> px(static_cast<size_t>(W) * H);
+      for (int y = 0; y < H; y++)
+      {
+         const float v = static_cast<float>(y) / static_cast<float>(H);
+         // Subtle vertical gradient (slightly warmer/richer near baseboard, dark near ceiling)
+         const float grad = 1.f - 0.35f * v;
+         for (int x = 0; x < W; x++)
+         {
+            const bool rib = (x % 32) < 3;
+            const int baseR = static_cast<int>((rib ? 18 : 13) * grad);
+            const int baseG = static_cast<int>((rib ? 15 : 11) * grad);
+            const int baseB = static_cast<int>((rib ? 30 : 22) * grad);
+            px[static_cast<size_t>(y) * W + x] = PackRGBA(baseR, baseG, baseB);
+         }
+      }
+      BaseTexture::Update(m_wallTex, W, H, BaseTexture::SRGBA, px.data());
+      if (m_wallTex)
+         m_wallTex->SetIsOpaque(true);
+   }
+
+   // 3. Neon trim palette (64x16: 4 horizontal color bands: cyan, magenta, gold, green)
+   if (!m_neonTex)
+   {
+      constexpr int W = 64, H = 16;
+      vector<uint32_t> px(static_cast<size_t>(W) * H);
+      const uint32_t cols[4] = {
+         PackRGBA(0, 235, 255),   // Band 0: Electric Cyan (Room 0)
+         PackRGBA(255, 35, 190),  // Band 1: Hot Magenta (Room 1)
+         PackRGBA(255, 190, 25),  // Band 2: Arcade Gold (Room 2)
+         PackRGBA(60, 255, 140)   // Band 3: Teleport valid / accent
+      };
+      for (int y = 0; y < H; y++)
+         for (int x = 0; x < W; x++)
+            px[static_cast<size_t>(y) * W + x] = cols[clamp(x / 16, 0, 3)];
+      BaseTexture::Update(m_neonTex, W, H, BaseTexture::SRGBA, px.data());
+      if (m_neonTex)
+         m_neonTex->SetIsOpaque(true);
+   }
+
+   // 4. 2x2 Retro Neon Arcade Wall Poster Atlas (512x512, 4 posters of 256x256)
+   if (!m_posterAtlasTex)
+   {
+      constexpr int W = 512, H = 512;
+      vector<uint32_t> px(static_cast<size_t>(W) * H, PackRGBA(12, 10, 22));
+
+      auto fillPoster = [&](const int qx, const int qy, auto&& fn)
+      {
+         const int x0 = qx * 256, y0 = qy * 256;
+         for (int y = 0; y < 256; y++)
+         {
+            for (int x = 0; x < 256; x++)
+            {
+               // Dark wood/metal frame border
+               if (x < 8 || x >= 248 || y < 8 || y >= 248)
+               {
+                  px[static_cast<size_t>(y0 + y) * W + (x0 + x)] = PackRGBA(28, 24, 40);
+                  continue;
+               }
+               // Inner glowing frame line
+               if (x == 9 || x == 246 || y == 9 || y == 246)
+               {
+                  px[static_cast<size_t>(y0 + y) * W + (x0 + x)] = (qx == 0 && qy == 0) ? PackRGBA(0, 240, 255)
+                     : (qx == 1 && qy == 0) ? PackRGBA(255, 45, 190)
+                     : (qx == 0 && qy == 1) ? PackRGBA(255, 195, 30)
+                                            : PackRGBA(80, 255, 160);
+                  continue;
+               }
+               px[static_cast<size_t>(y0 + y) * W + (x0 + x)] = fn(x, y);
+            }
+         }
+      };
+
+      // Poster 0 (0,0): Synthwave Sunset + Perspective Grid
+      fillPoster(0, 0, [](const int x, const int y)
+      {
+         const float u = static_cast<float>(x) / 256.f;
+         const float v = static_cast<float>(y) / 256.f;
+         if (v < 0.58f)
+         {
+            // Sky gradient + striped neon sun
+            const float dx = u - 0.5f, dy = v - 0.36f;
+            const float d = sqrtf(dx * dx + dy * dy);
+            if (d < 0.22f && !(v > 0.38f && (y % 9) < 3))
+            {
+               const float t = clamp((v - 0.14f) / 0.44f, 0.f, 1.f);
+               return PackRGBA(255, static_cast<int>(220 * (1.f - t) + 35 * t), static_cast<int>(40 * (1.f - t) + 160 * t));
+            }
+            return PackRGBA(static_cast<int>(35 + 45 * v), static_cast<int>(10 + 18 * v), static_cast<int>(65 + 60 * v));
+         }
+         // Cyan perspective grid floor
+         const float depth = (v - 0.56f) / 0.44f;
+         const float gx = fabsf(fmodf((u - 0.5f) / max(depth, 0.08f) * 2.5f + 20.f, 1.f) - 0.5f);
+         const float gy = fabsf(fmodf(1.f / max(depth, 0.08f) * 0.45f, 1.f) - 0.5f);
+         if (gx > 0.45f || gy > 0.45f)
+            return PackRGBA(0, 235, 255);
+         return PackRGBA(16, 10, 34);
+      });
+
+      // Poster 1 (1,0): Neon Multiball Rings
+      fillPoster(1, 0, [](const int x, const int y)
+      {
+         const float u = static_cast<float>(x) / 256.f - 0.5f;
+         const float v = static_cast<float>(y) / 256.f - 0.5f;
+         const float r = sqrtf(u * u + v * v);
+         const float ring = fabsf(fmodf(r * 9.f, 1.f) - 0.5f);
+         if (ring > 0.43f && r < 0.42f)
+            return PackRGBA(255, 35, 195);
+         // 3 glowing chrome pinballs
+         const float b1 = hypotf(u + 0.14f, v + 0.08f);
+         const float b2 = hypotf(u - 0.14f, v + 0.08f);
+         const float b3 = hypotf(u, v - 0.15f);
+         const float b = min(b1, min(b2, b3));
+         if (b < 0.095f)
+         {
+            const float shade = clamp(1.f - b / 0.095f, 0.f, 1.f);
+            return PackRGBA(static_cast<int>(130 + 125 * shade), static_cast<int>(210 + 45 * shade), 255);
+         }
+         return PackRGBA(15, 12, 36);
+      });
+
+      // Poster 2 (0,1): Cosmic Pinball / Saturn Planet
+      fillPoster(0, 1, [](const int x, const int y)
+      {
+         const float u = static_cast<float>(x) / 256.f - 0.5f;
+         const float v = static_cast<float>(y) / 256.f - 0.5f;
+         // Tilted ring
+         const float rx = u * 0.86f + v * 0.5f;
+         const float ry = (-u * 0.5f + v * 0.86f) * 3.2f;
+         const float rd = hypotf(rx, ry);
+         if (rd > 0.24f && rd < 0.36f && (v > 0.f || hypotf(u, v) > 0.18f))
+            return PackRGBA(255, 200, 40);
+         const float d = hypotf(u, v);
+         if (d < 0.18f)
+         {
+            const float stripe = sinf(v * 45.f) * 0.5f + 0.5f;
+            return PackRGBA(static_cast<int>(160 + 85 * stripe), static_cast<int>(40 + 70 * stripe), static_cast<int>(210 - 60 * stripe));
+         }
+         const uint32_t h = static_cast<uint32_t>(x * 73856093 ^ y * 19349663);
+         if ((h & 0x3FFu) == 0)
+            return PackRGBA(240, 245, 255);
+         return PackRGBA(10, 12, 28);
+      });
+
+      // Poster 3 (1,1): Laser Flippers Emblem
+      fillPoster(1, 1, [](const int x, const int y)
+      {
+         const float u = static_cast<float>(x) / 256.f - 0.5f;
+         const float v = static_cast<float>(y) / 256.f - 0.5f;
+         // Diamond neon frame
+         const float diamond = fabsf(u) + fabsf(v);
+         if (fabsf(diamond - 0.36f) < 0.018f)
+            return PackRGBA(70, 255, 165);
+         // 3 pop bumpers at top
+         const float p1 = hypotf(u, v + 0.16f);
+         const float p2 = hypotf(u - 0.13f, v + 0.02f);
+         const float p3 = hypotf(u + 0.13f, v + 0.02f);
+         if (min(p1, min(p2, p3)) < 0.06f)
+            return PackRGBA(255, 80, 160);
+         // Twin glowing flippers at bottom
+         const bool leftFlip = (u > -0.22f && u < -0.02f && fabsf(v - (0.14f + (u + 0.22f) * 0.45f)) < 0.024f);
+         const bool rightFlip = (u > 0.02f && u < 0.22f && fabsf(v - (0.14f + (0.22f - u) * 0.45f)) < 0.024f);
+         if (leftFlip || rightFlip)
+            return PackRGBA(255, 220, 45);
+         return PackRGBA(12, 20, 30);
+      });
+
+      BaseTexture::Update(m_posterAtlasTex, W, H, BaseTexture::SRGBA, px.data());
+      if (m_posterAtlasTex)
+         m_posterAtlasTex->SetIsOpaque(true);
+   }
+}
+
+void ArcadeEnvironment::BuildMeshes(Renderer* const renderer)
+{
+   RenderDevice* const rd = renderer->m_renderDevice;
+   MeshBuilder floorMb, wallMb, neonMb, posterMb;
+   constexpr float H = CeilingHeight;
+
+   // Helper to add a wall segment with UVs tiled every 2.0m
+   auto addWall = [&](const float x0, const float z0, const float x1, const float z1, const float y0, const float y1, const Vertex3Ds& n)
+   {
+      const float len = hypotf(x1 - x0, z1 - z0);
+      wallMb.AddQuad({ x0, y0, z0 }, { x1, y0, z1 }, { x1, y1, z1 }, { x0, y1, z0 }, n, 0.f, y0 / 2.f, len / 2.f, y1 / 2.f);
+   };
+
+   // Helper to add a glowing neon strip along a wall (band 0=cyan, 1=magenta, 2=gold)
+   auto addNeonStrip = [&](const float x0, const float z0, const float x1, const float z1, const float y0, const float y1, const Vertex3Ds& n, const int band)
+   {
+      const float u = (static_cast<float>(band) + 0.5f) * 0.25f;
+      const float eps = 0.008f;
+      neonMb.AddQuad(
+         { x0 + n.x * eps, y0, z0 + n.z * eps },
+         { x1 + n.x * eps, y0, z1 + n.z * eps },
+         { x1 + n.x * eps, y1, z1 + n.z * eps },
+         { x0 + n.x * eps, y1, z0 + n.z * eps },
+         n, u, 0.25f, u, 0.75f);
+   };
+
+   // Helper to mount a poster (1.0m wide x 1.35m tall, centered at y=1.65m) on a wall
+   auto addPoster = [&](const float cx, const float cz, const float tx, const float tz, const Vertex3Ds& n, const int posterIdx)
+   {
+      const float hw = 0.52f, hh = 0.68f, cy = 1.65f, eps = 0.012f;
+      const int qx = posterIdx & 1, qy = (posterIdx >> 1) & 1;
+      const float u0 = qx * 0.5f, u1 = u0 + 0.5f, v0 = qy * 0.5f, v1 = v0 + 0.5f;
+      posterMb.AddQuad(
+         { cx - tx * hw + n.x * eps, cy - hh, cz - tz * hw + n.z * eps },
+         { cx + tx * hw + n.x * eps, cy - hh, cz + tz * hw + n.z * eps },
+         { cx + tx * hw + n.x * eps, cy + hh, cz + tz * hw + n.z * eps },
+         { cx - tx * hw + n.x * eps, cy + hh, cz - tz * hw + n.z * eps },
+         n, u0, v1, u1, v0);
+   };
+
+   // Floors & ceilings for all 3 sub-rooms
+   for (int i = 0; i < NumSubRooms; i++)
+   {
+      const RoomBounds& r = kRooms[i];
+      const float tile = 1.25f; // meters per carpet repeat
+      floorMb.AddQuad(
+         { r.minX, 0.f, r.minZ }, { r.maxX, 0.f, r.minZ }, { r.maxX, 0.f, r.maxZ }, { r.minX, 0.f, r.maxZ },
+         { 0.f, 1.f, 0.f }, r.minX / tile, r.minZ / tile, r.maxX / tile, r.maxZ / tile);
+      // Dark ceiling
+      wallMb.AddQuad(
+         { r.minX, H, r.maxZ }, { r.maxX, H, r.maxZ }, { r.maxX, H, r.minZ }, { r.minX, H, r.minZ },
+         { 0.f, -1.f, 0.f }, 0.f, 0.f, (r.maxX - r.minX) / 2.f, (r.maxZ - r.minZ) / 2.f);
+   }
+
+   // ---- Room 0 Walls (X in [-3.5, 3.5], Z in [-3.8, 2.2], Cyan band 0) ----
+   // North wall (Z = -3.8)
+   addWall(-3.5f, -3.8f, 3.5f, -3.8f, 0.f, H, { 0.f, 0.f, 1.f });
+   addNeonStrip(-3.5f, -3.8f, 3.5f, -3.8f, 0.06f, 0.11f, { 0.f, 0.f, 1.f }, 0);
+   addNeonStrip(-3.5f, -3.8f, 3.5f, -3.8f, H - 0.12f, H - 0.07f, { 0.f, 0.f, 1.f }, 0);
+   // South wall (Z = +2.2)
+   addWall(3.5f, 2.2f, -3.5f, 2.2f, 0.f, H, { 0.f, 0.f, -1.f });
+   addNeonStrip(3.5f, 2.2f, -3.5f, 2.2f, 0.06f, 0.11f, { 0.f, 0.f, -1.f }, 0);
+   addNeonStrip(3.5f, 2.2f, -3.5f, 2.2f, H - 0.12f, H - 0.07f, { 0.f, 0.f, -1.f }, 0);
+   // West wall (X = -3.5)
+   addWall(-3.5f, 2.2f, -3.5f, -3.8f, 0.f, H, { 1.f, 0.f, 0.f });
+   addNeonStrip(-3.5f, 2.2f, -3.5f, -3.8f, 0.06f, 0.11f, { 1.f, 0.f, 0.f }, 0);
+   addNeonStrip(-3.5f, 2.2f, -3.5f, -3.8f, H - 0.12f, H - 0.07f, { 1.f, 0.f, 0.f }, 0);
+   // East partition wall (X = +3.5) with doorway Z in [-2.6, -0.8]
+   addWall(3.5f, -3.8f, 3.5f, kDoor01MinZ, 0.f, H, { -1.f, 0.f, 0.f });
+   addWall(3.5f, kDoor01MaxZ, 3.5f, 2.2f, 0.f, H, { -1.f, 0.f, 0.f });
+   addWall(3.5f, kDoor01MinZ, 3.5f, kDoor01MaxZ, kDoorHeight, H, { -1.f, 0.f, 0.f });
+   // Neon doorway arch (Room 0 side)
+   addNeonStrip(3.5f, kDoor01MinZ, 3.5f, kDoor01MaxZ, kDoorHeight, kDoorHeight + 0.05f, { -1.f, 0.f, 0.f }, 1);
+   addNeonStrip(3.5f, kDoor01MinZ - 0.05f, 3.5f, kDoor01MinZ, 0.f, kDoorHeight, { -1.f, 0.f, 0.f }, 1);
+   addNeonStrip(3.5f, kDoor01MaxZ, 3.5f, kDoor01MaxZ + 0.05f, 0.f, kDoorHeight, { -1.f, 0.f, 0.f }, 1);
+
+   // Room 0 posters
+   addPoster(-1.6f, -3.8f, 1.f, 0.f, { 0.f, 0.f, 1.f }, 0);
+   addPoster( 1.6f, -3.8f, 1.f, 0.f, { 0.f, 0.f, 1.f }, 1);
+   addPoster(-3.5f, -0.8f, 0.f, -1.f, { 1.f, 0.f, 0.f }, 2);
+   addPoster( 0.0f,  2.2f, -1.f, 0.f, { 0.f, 0.f, -1.f }, 3);
+
+   // ---- Room 1 Walls (X in [3.5, 9.5], Z in [-3.8, 2.2], Magenta band 1) ----
+   // North wall (Z = -3.8)
+   addWall(3.5f, -3.8f, 9.5f, -3.8f, 0.f, H, { 0.f, 0.f, 1.f });
+   addNeonStrip(3.5f, -3.8f, 9.5f, -3.8f, 0.06f, 0.11f, { 0.f, 0.f, 1.f }, 1);
+   addNeonStrip(3.5f, -3.8f, 9.5f, -3.8f, H - 0.12f, H - 0.07f, { 0.f, 0.f, 1.f }, 1);
+   // East wall (X = +9.5)
+   addWall(9.5f, -3.8f, 9.5f, 2.2f, 0.f, H, { -1.f, 0.f, 0.f });
+   addNeonStrip(9.5f, -3.8f, 9.5f, 2.2f, 0.06f, 0.11f, { -1.f, 0.f, 0.f }, 1);
+   addNeonStrip(9.5f, -3.8f, 9.5f, 2.2f, H - 0.12f, H - 0.07f, { -1.f, 0.f, 0.f }, 1);
+   // South partition wall (Z = +2.2) with doorway X in [6.2, 8.0]
+   addWall(kDoor12MinX, 2.2f, 3.5f, 2.2f, 0.f, H, { 0.f, 0.f, -1.f });
+   addWall(9.5f, 2.2f, kDoor12MaxX, 2.2f, 0.f, H, { 0.f, 0.f, -1.f });
+   addWall(kDoor12MaxX, 2.2f, kDoor12MinX, 2.2f, kDoorHeight, H, { 0.f, 0.f, -1.f });
+   // Neon doorway arch (Room 1 -> Room 2)
+   addNeonStrip(kDoor12MaxX, 2.2f, kDoor12MinX, 2.2f, kDoorHeight, kDoorHeight + 0.05f, { 0.f, 0.f, -1.f }, 2);
+   addNeonStrip(kDoor12MinX, 2.2f, kDoor12MinX - 0.05f, 2.2f, 0.f, kDoorHeight, { 0.f, 0.f, -1.f }, 2);
+   addNeonStrip(kDoor12MaxX + 0.05f, 2.2f, kDoor12MaxX, 2.2f, 0.f, kDoorHeight, { 0.f, 0.f, -1.f }, 2);
+
+   // Room 1 posters
+   addPoster(6.5f, -3.8f, 1.f, 0.f, { 0.f, 0.f, 1.f }, 2);
+   addPoster(9.5f, -0.8f, 0.f, 1.f, { -1.f, 0.f, 0.f }, 0);
+
+   // ---- Room 2 Walls (X in [3.5, 9.5], Z in [2.2, 8.2], Gold band 2) ----
+   // East wall (X = +9.5)
+   addWall(9.5f, 2.2f, 9.5f, 8.2f, 0.f, H, { -1.f, 0.f, 0.f });
+   addNeonStrip(9.5f, 2.2f, 9.5f, 8.2f, 0.06f, 0.11f, { -1.f, 0.f, 0.f }, 2);
+   addNeonStrip(9.5f, 2.2f, 9.5f, 8.2f, H - 0.12f, H - 0.07f, { -1.f, 0.f, 0.f }, 2);
+   // South wall (Z = +8.2)
+   addWall(9.5f, 8.2f, 3.5f, 8.2f, 0.f, H, { 0.f, 0.f, -1.f });
+   addNeonStrip(9.5f, 8.2f, 3.5f, 8.2f, 0.06f, 0.11f, { 0.f, 0.f, -1.f }, 2);
+   addNeonStrip(9.5f, 8.2f, 3.5f, 8.2f, H - 0.12f, H - 0.07f, { 0.f, 0.f, -1.f }, 2);
+   // West wall (X = +3.5)
+   addWall(3.5f, 8.2f, 3.5f, 2.2f, 0.f, H, { 1.f, 0.f, 0.f });
+   addNeonStrip(3.5f, 8.2f, 3.5f, 2.2f, 0.06f, 0.11f, { 1.f, 0.f, 0.f }, 2);
+   addNeonStrip(3.5f, 8.2f, 3.5f, 2.2f, H - 0.12f, H - 0.07f, { 1.f, 0.f, 0.f }, 2);
+
+   // Room 2 posters
+   addPoster(6.5f, 8.2f, -1.f, 0.f, { 0.f, 0.f, -1.f }, 3);
+   addPoster(3.5f, 5.2f, 0.f, -1.f, { 1.f, 0.f, 0.f }, 1);
+
+   m_floorMesh = floorMb.Build(rd, "Arcade.Floor"s);
+   m_wallMesh = wallMb.Build(rd, "Arcade.Walls"s);
+   m_neonMesh = neonMb.Build(rd, "Arcade.Neon"s);
+   m_posterMesh = posterMb.Build(rd, "Arcade.Posters"s);
+   m_builtForDevice = rd;
+}
+
+void ArcadeEnvironment::EnsureResources(Renderer* const renderer)
+{
+   BuildTextures();
+   if (m_builtForDevice != renderer->m_renderDevice || !m_floorMesh)
+      BuildMeshes(renderer);
+}
+
+void ArcadeEnvironment::Render(Renderer* const renderer, const float floorHeightCm)
+{
+   EnsureResources(renderer);
+   RenderDevice* const rd = renderer->m_renderDevice;
+   Shader* const shader = rd->m_basicShader;
+
+   renderer->SetTrackingReference();
+   const Matrix3D world = Matrix3D::MatrixScale(1.f / VPUToMeters)
+      * Matrix3D::MatrixTranslate(0.f, 0.01f * floorHeightCm / VPUToMeters, 0.f);
+   renderer->UpdateBasicShaderMatrix(world);
+
+   rd->m_hologramLamps = nullptr;
+   rd->m_hologramEnvironment = nullptr;
+   rd->m_hologramRadiance = nullptr;
+   rd->ResetRenderState();
+   rd->SetRenderState(RenderState::CULLMODE, RenderState::CULL_NONE);
+   rd->SetRenderState(RenderState::ZENABLE, RenderState::RS_TRUE);
+   rd->SetRenderState(RenderState::ZWRITEENABLE, RenderState::RS_TRUE);
+   rd->SetRenderState(RenderState::ALPHABLENDENABLE, RenderState::RS_FALSE);
+
+   shader->SetTechnique(ShaderTechnique::unshaded_with_texture);
+   static constexpr Vertex3Ds origin { 0.f, 0.f, 0.f };
+
+   // 1. Glow-in-the-dark carpet
+   if (m_floorMesh && m_carpetTex)
+   {
+      shader->SetVector(ShaderUniform::staticColor_Alpha, 0.72f, 0.72f, 0.80f, 1.f);
+      shader->SetTexture(ShaderUniform::tex_base_color, m_carpetTex.get(), false, SamplerFilter::SF_ANISOTROPIC, SamplerAddressMode::SA_REPEAT, SamplerAddressMode::SA_REPEAT);
+      rd->DrawMesh(shader, false, origin, -20000.f, m_floorMesh, RenderDevice::TRIANGLELIST, 0, m_floorMesh->m_ib->m_count);
+   }
+   // 2. Dark arcade walls & ceiling
+   if (m_wallMesh && m_wallTex)
+   {
+      shader->SetVector(ShaderUniform::staticColor_Alpha, 0.65f, 0.65f, 0.72f, 1.f);
+      shader->SetTexture(ShaderUniform::tex_base_color, m_wallTex.get(), false, SamplerFilter::SF_TRILINEAR, SamplerAddressMode::SA_REPEAT, SamplerAddressMode::SA_REPEAT);
+      rd->DrawMesh(shader, false, origin, -19990.f, m_wallMesh, RenderDevice::TRIANGLELIST, 0, m_wallMesh->m_ib->m_count);
+   }
+   // 3. Glowing neon trim strips & doorway arches
+   if (m_neonMesh && m_neonTex)
+   {
+      shader->SetVector(ShaderUniform::staticColor_Alpha, 1.8f, 1.8f, 1.8f, 1.f);
+      shader->SetTexture(ShaderUniform::tex_base_color, m_neonTex.get(), false, SamplerFilter::SF_BILINEAR, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP);
+      rd->DrawMesh(shader, false, origin, -19980.f, m_neonMesh, RenderDevice::TRIANGLELIST, 0, m_neonMesh->m_ib->m_count);
+   }
+   // 4. Framed retro arcade posters
+   if (m_posterMesh && m_posterAtlasTex)
+   {
+      shader->SetVector(ShaderUniform::staticColor_Alpha, 1.15f, 1.15f, 1.15f, 1.f);
+      shader->SetTexture(ShaderUniform::tex_base_color, m_posterAtlasTex.get(), false, SamplerFilter::SF_ANISOTROPIC, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP);
+      rd->DrawMesh(shader, false, origin, -19970.f, m_posterMesh, RenderDevice::TRIANGLELIST, 0, m_posterMesh->m_ib->m_count);
+   }
+}
+
+void ArcadeEnvironment::RenderTeleportArc(Renderer* const renderer, const Vertex3Ds& origin, const Vertex3Ds& target, const bool valid, const float floorHeightCm)
+{
+   EnsureResources(renderer);
+   RenderDevice* const rd = renderer->m_renderDevice;
+   Shader* const shader = rd->m_basicShader;
+
+   MeshBuilder mb;
+   const float floorY = 0.01f * floorHeightCm + 0.02f;
+   const float bandU = valid ? 0.125f : 0.375f; // Cyan when valid, magenta when invalid
+
+   // Parabolic ribbon arc from controller origin to target point
+   constexpr int segments = 16;
+   constexpr float halfW = 0.015f;
+   const float dx = target.x - origin.x, dz = target.z - origin.z;
+   const float horiz = max(hypotf(dx, dz), 0.001f);
+   const float px = -dz / horiz * halfW, pz = dx / horiz * halfW;
+   const float peakY = max(origin.y, floorY) + min(0.85f, horiz * 0.25f);
+
+   auto arcPt = [&](const float t) -> Vertex3Ds
+   {
+      const float x = origin.x + dx * t;
+      const float z = origin.z + dz * t;
+      const float y = (1.f - t) * (1.f - t) * origin.y + 2.f * (1.f - t) * t * peakY + t * t * floorY;
+      return { x, y, z };
+   };
+   for (int i = 0; i < segments; i++)
+   {
+      const Vertex3Ds a = arcPt(static_cast<float>(i) / segments);
+      const Vertex3Ds b = arcPt(static_cast<float>(i + 1) / segments);
+      mb.AddQuad(
+         { a.x - px, a.y, a.z - pz }, { a.x + px, a.y, a.z + pz },
+         { b.x + px, b.y, b.z + pz }, { b.x - px, b.y, b.z - pz },
+         { 0.f, 1.f, 0.f }, bandU, 0.25f, bandU, 0.75f);
+   }
+   // Landing ring on the floor
+   constexpr int ringSegs = 24;
+   constexpr float rIn = 0.22f, rOut = 0.28f;
+   for (int i = 0; i < ringSegs; i++)
+   {
+      const float a0 = static_cast<float>(i) / ringSegs * (2.f * 3.14159265f);
+      const float a1 = static_cast<float>(i + 1) / ringSegs * (2.f * 3.14159265f);
+      const float c0 = cosf(a0), s0 = sinf(a0), c1 = cosf(a1), s1 = sinf(a1);
+      mb.AddQuad(
+         { target.x + c0 * rIn, floorY, target.z + s0 * rIn },
+         { target.x + c0 * rOut, floorY, target.z + s0 * rOut },
+         { target.x + c1 * rOut, floorY, target.z + s1 * rOut },
+         { target.x + c1 * rIn, floorY, target.z + s1 * rIn },
+         { 0.f, 1.f, 0.f }, bandU, 0.25f, bandU, 0.75f);
+   }
+
+   m_teleportMesh = mb.Build(rd, "Arcade.TeleportArc"s);
+   if (!m_teleportMesh || !m_neonTex)
+      return;
+
+   renderer->SetTrackingReference();
+   renderer->UpdateBasicShaderMatrix(Matrix3D::MatrixScale(1.f / VPUToMeters));
+   rd->m_hologramLamps = nullptr;
+   rd->ResetRenderState();
+   rd->SetRenderState(RenderState::CULLMODE, RenderState::CULL_NONE);
+   rd->SetRenderState(RenderState::ZENABLE, RenderState::RS_TRUE);
+   rd->SetRenderState(RenderState::ZWRITEENABLE, RenderState::RS_FALSE);
+   shader->SetTechnique(ShaderTechnique::unshaded_with_texture);
+   shader->SetVector(ShaderUniform::staticColor_Alpha, 2.2f, 2.2f, 2.2f, 1.f);
+   shader->SetTexture(ShaderUniform::tex_base_color, m_neonTex.get(), false, SamplerFilter::SF_BILINEAR, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP);
+   static constexpr Vertex3Ds zero { 0.f, 0.f, 0.f };
+   rd->DrawMesh(shader, false, zero, -19960.f, m_teleportMesh, RenderDevice::TRIANGLELIST, 0, m_teleportMesh->m_ib->m_count);
+}
+
+#endif
