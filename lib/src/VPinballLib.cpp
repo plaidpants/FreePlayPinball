@@ -165,7 +165,8 @@ void VPinballLib::AppIterate()
          PLOGI.printf("Deactivating table and returning to Room mode");
          CComObject<PinTable>::CreateInstance(&m_pTable);
          m_pTable->AddRef();
-         m_pTable->m_title = "Room"s;
+         m_pTable->m_title = "Holodeck"s;
+         m_pTable->m_envEmissionScale = 2.0f;
          new Player(m_pTable, Player::PlayMode::Room);
          if (g_pplayer)
             g_pplayer->GameLoop();
@@ -574,6 +575,7 @@ VPINBALL_STATUS VPinballLib::LoadRoom(const string& roomId)
    CComObject<PinTable>::CreateInstance(&m_pTable);
    m_pTable->AddRef();
    m_pTable->m_title = room->name;
+   m_pTable->m_envEmissionScale = 2.0f;
    m_nextPlayIsRoom = true;
    #if defined(ENABLE_XR) && defined(ENABLE_BGFX)
    HologramRoom::RequestPendingRoomLoad(room->id);

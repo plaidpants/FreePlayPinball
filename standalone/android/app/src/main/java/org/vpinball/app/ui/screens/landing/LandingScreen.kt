@@ -315,7 +315,7 @@ fun LandingScreen(
                                         }
                                     ) {
                                         Text(
-                                            text = "Enter Room",
+                                            text = "Enter Holodeck",
                                             color = Color.VpxDarkYellow,
                                             fontWeight = FontWeight.SemiBold,
                                             fontSize = 15.sp,
@@ -327,12 +327,12 @@ fun LandingScreen(
                                     ) {
                                         if (rooms.isEmpty()) {
                                             DropdownMenuItem(
-                                                text = { Text("Mixed Reality Room") },
+                                                text = { Text("Mixed Reality Holodeck") },
                                                 onClick = {
                                                     showRoomsMenu = false
                                                     if (vpinballModel.activeTable == null && vpinballModel.activeRoomId == null) {
                                                         vpinballModel.activeRoomId = "mr_default"
-                                                        vpinballModel.showHUD("Mixed Reality Room", "Entering room...")
+                                                        vpinballModel.showHUD("Mixed Reality Holodeck", "Entering Holodeck...")
                                                     }
                                                 },
                                             )
@@ -345,7 +345,7 @@ fun LandingScreen(
                                                         showRoomsMenu = false
                                                         if (vpinballModel.activeTable == null && vpinballModel.activeRoomId == null) {
                                                             vpinballModel.activeRoomId = room.id
-                                                            vpinballModel.showHUD(room.name, "Entering room...")
+                                                            vpinballModel.showHUD(room.name, "Entering Holodeck...")
                                                         }
                                                     },
                                                 )

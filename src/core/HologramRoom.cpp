@@ -415,8 +415,13 @@ bool HologramRoom::LoadPersistentRoom(const string& roomId)
    }
 
    // Set VR passthrough according to room type (MR = passthrough on, Arcade = passthrough off)
-   if (m_player && m_player->m_renderer)
-      m_player->m_renderer->m_vrApplyColorKey = manifest->IsMixedReality();
+   // and hide any per-table embedded VR room so the Holodeck is shown instead
+   if (m_player)
+   {
+      m_player->m_vrHideRoom = true;
+      if (m_player->m_renderer)
+         m_player->m_renderer->m_vrApplyColorKey = manifest->IsMixedReality();
+   }
 
    PLOGI << std::format("Loaded persistent room '{}' ({}, type={}): {} hologram(s)",
       manifest->name, manifest->id, manifest->IsMixedReality() ? "mr" : "arcade", HologramRoom::GetCount());

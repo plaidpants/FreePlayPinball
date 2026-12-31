@@ -80,9 +80,9 @@ void EnsureDefaultRooms()
    }
 
    if (!hasMr)
-      SaveRoom(CreateDefaultManifest("mr_default"s, "Mixed Reality Room"s, RoomType::MixedReality));
+      SaveRoom(CreateDefaultManifest("mr_default"s, "Mixed Reality Holodeck"s, RoomType::MixedReality));
    if (!hasArcade)
-      SaveRoom(CreateDefaultManifest("arcade_default"s, "Virtual Arcade"s, RoomType::VirtualArcade));
+      SaveRoom(CreateDefaultManifest("arcade_default"s, "Virtual Arcade Holodeck"s, RoomType::VirtualArcade));
 }
 
 vector<Manifest> ListRooms()

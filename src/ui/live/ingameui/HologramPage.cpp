@@ -37,24 +37,24 @@ void HologramPage::BuildPage()
    m_wasBusy = room->IsBusy();
    const bool isRoomMode = m_player->IsRoomMode();
 
-   // Persistent Room section
+   // Persistent Holodeck section
    const std::optional<PersistentRoom::Manifest> activeRoom = HologramRoom::GetActiveRoom();
    const vector<PersistentRoom::Manifest> allRooms = PersistentRoom::ListRooms();
    if (activeRoom.has_value())
    {
       const size_t totalMachines = HologramRoom::GetCount() + (isRoomMode ? 0 : 1);
       AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Header,
-         std::format("Room: {} ({}/{})", activeRoom->name, totalMachines, activeRoom->maxMachines)));
-      AddItem(std::make_unique<InGameUIItem>("Save Room Layout"s,
-         "Save the current positions and scales of all machines in this room"s,
+         std::format("Holodeck: {} ({}/{})", activeRoom->name, totalMachines, activeRoom->maxMachines)));
+      AddItem(std::make_unique<InGameUIItem>("Save Holodeck Layout"s,
+         "Save the current positions and scales of all machines in this Holodeck"s,
          [this, room]()
          {
-            m_player->m_liveUI->PushNotification(room->SaveActiveRoom() ? "Room layout saved"s : "Could not save room layout"s, 2000);
+            m_player->m_liveUI->PushNotification(room->SaveActiveRoom() ? "Holodeck layout saved"s : "Could not save Holodeck layout"s, 2000);
          }));
    }
    else
    {
-      AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Header, "Persistent Rooms"s));
+      AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Header, "Holodecks"s));
    }
 
    for (const PersistentRoom::Manifest& r : allRooms)
@@ -62,7 +62,7 @@ void HologramPage::BuildPage()
       if (activeRoom.has_value() && r.id == activeRoom->id)
          continue;
       const string typeLabel = r.IsMixedReality() ? "Mixed Reality"s : "Virtual Arcade"s;
-      AddItem(std::make_unique<InGameUIItem>(std::format("Load {} ({})", r.name, typeLabel),
+      AddItem(std::make_unique<InGameUIItem>(std::format("Enter {} ({})", r.name, typeLabel),
          std::format("Load {} ({} saved machine(s), max {})", r.name, r.machines.size(), r.maxMachines),
          [this, room, id = r.id]()
          {

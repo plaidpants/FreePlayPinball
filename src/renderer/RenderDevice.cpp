@@ -593,6 +593,8 @@ void RenderDevice::ExitVRStandby()
 {
    if (!m_vrDevice || !m_vrStandby)
       return;
+   // Drain any leftover signal posted by EnterVRStandby() if the render thread was not blocked on m_frameReadySem
+   while (m_frameReadySem.try_acquire()) {}
    m_framePending = true;
    m_vrStandby = false;
 }

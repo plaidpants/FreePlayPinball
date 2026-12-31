@@ -1927,12 +1927,9 @@ void Renderer::RenderItem(IEditable* const editable, bool isNoBackdrop)
    if (g_pplayer->m_vrHideScene)
       return;
 
-   // The VR room of the table is not rendered when hidden by the user, and in mixed reality where it would hide the real room
-   #if defined(ENABLE_XR) && defined(ENABLE_BGFX)
-   const bool hideRoom = m_vrApplyColorKey || g_pplayer->m_vrHideRoom || HologramRoom::IsShown(); // Also when there are other tables in the room
-   #else
+   // The VR room of the table is not rendered when hidden by the user, and in mixed reality where it would hide the real room.
+   // When the user explicitly shows the table's embedded VR room (m_vrHideRoom == false, non-MR), the Holodeck suspends instead.
    const bool hideRoom = m_vrApplyColorKey || g_pplayer->m_vrHideRoom;
-   #endif
    if (hideRoom && g_pplayer->IsVRRoomPart(editable))
       return;
 
@@ -2230,7 +2227,8 @@ void Renderer::RenderDynamics()
       }
       m_render_mask = mask;
       #if defined(ENABLE_XR) && defined(ENABLE_BGFX)
-      if (m_stereo3D == STEREO_VR && g_pplayer->m_holograms)
+      const bool holodeckSuspended = !g_pplayer->IsRoomMode() && !m_vrApplyColorKey && !g_pplayer->m_vrHideRoom;
+      if (m_stereo3D == STEREO_VR && g_pplayer->m_holograms && !holodeckSuspended)
          g_pplayer->m_holograms->Render(this);
       #endif
    }
@@ -3150,7 +3148,7 @@ RenderTarget* Renderer::ApplyStereo(RenderTarget* renderedRT, RenderTarget* outp
          // Therefore we leverage VirtualDesktop color keying feature. This needs to be performed as a post process to avoid
          // blending the color key with the rendered scene (alpha blending which would be kept, as it is not fullfilling the
          // color key after blending).
-         m_renderDevice->SetRenderTarget("VR ColorKeying"s, m_renderDevice->GetOutputBackBuffer(), true, true);
+         m_renderDevice->SetRenderTarget("VR ColorKeying"s, outputBackBuffer, true, true);
          if (previewRT)
             m_renderDevice->AddRenderTargetDependency(previewRT); // Add a dependency on the preview to ensure color keying is done after preview copy
          m_renderDevice->AddRenderTargetDependency(renderedRT);
@@ -3486,6 +3484,7 @@ bool Renderer::RenderHologramsForLoading()
       m_renderDevice->AddRenderTargetDependency(GetBlurredBloomTexture());
       m_renderDevice->m_FBShader->SetTexture(ShaderUniform::tex_bloom, GetBlurredBloomTexture()->GetColorSampler());
    }
+   m_renderDevice->m_FBShader->SetTexture(ShaderUniform::tex_ao_dither, m_aoDitherSampler);
    m_renderDevice->m_FBShader->SetVector(ShaderUniform::exposure_wcg, m_exposure, 1.f, 350.f / 10000.f, 2.f);
    m_renderDevice->m_FBShader->SetVector(ShaderUniform::bloom_dither_colorgrade, useBloom ? 1.f : 0.f, 1.f, 0.f, m_maxLight < 0.995f ? 2.f * powf(m_maxLight, 2.2f) : 0.f);
    m_renderDevice->m_FBShader->SetVector(ShaderUniform::w_h_height, 1.f / static_cast<float>(renderedRT->GetWidth()), 1.f / static_cast<float>(renderedRT->GetHeight()), 0.f, 0.f);
