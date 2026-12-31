@@ -30,7 +30,7 @@ public:
    static void Update(const Frame& frame)
    {
       const uint32_t next = (s_index.load(std::memory_order_relaxed) + 1) % 3;
-      s_frames[next] = frame;
+      Frames()[next] = frame;
       s_index.store(next, std::memory_order_release);
    }
 
@@ -43,7 +43,7 @@ public:
 
    static bool ComputePlayfieldGains(const float pan, const float rearFrontFade, float& outLeft, float& outRight)
    {
-      const Frame& f = s_frames[s_index.load(std::memory_order_acquire)];
+      const Frame& f = Frames()[s_index.load(std::memory_order_acquire)];
       if (!f.active)
          return false;
       const float p = std::clamp(pan, -1.f, 1.f);
@@ -59,7 +59,7 @@ public:
 
    static bool ComputeBackglassMatrix(float& gLL, float& gLR, float& gRL, float& gRR)
    {
-      const Frame& f = s_frames[s_index.load(std::memory_order_acquire)];
+      const Frame& f = Frames()[s_index.load(std::memory_order_acquire)];
       if (!f.active)
          return false;
       ComputePointGains(f, f.bgLeft, gLL, gLR);
@@ -69,7 +69,7 @@ public:
 
    static bool ComputeBackglassMonoGain(float& outGain)
    {
-      const Frame& f = s_frames[s_index.load(std::memory_order_acquire)];
+      const Frame& f = Frames()[s_index.load(std::memory_order_acquire)];
       if (!f.active)
          return false;
       const float mid[3] = {
@@ -84,6 +84,12 @@ public:
    }
 
 private:
+   static Frame* Frames()
+   {
+      static Frame s_frames[3] {};
+      return s_frames;
+   }
+
    static void ComputePointGains(const Frame& f, const float src[3], float& outLeft, float& outRight)
    {
       const float dx = src[0] - f.headPos[0];
@@ -104,7 +110,6 @@ private:
       outRight = scale * sinf(angle);
    }
 
-   static inline Frame s_frames[3] {};
    static inline std::atomic<uint32_t> s_index { 0 };
 };
 
