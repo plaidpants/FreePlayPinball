@@ -571,11 +571,18 @@ bool BaseTexture::Save(const std::filesystem::path& filepath) const
    if ((m_format != SRGBA) && (m_format != SRGB))
       return false;
 
+   if (filepath.empty())
+      return false;
+
    const string ext = lowerCase(filepath.extension().string());
    bool success = false;
 
    // Create parent directory if needed
-   std::filesystem::create_directories(filepath.parent_path());
+   if (const std::filesystem::path parent = filepath.parent_path(); !parent.empty())
+   {
+      std::error_code ec;
+      std::filesystem::create_directories(parent, ec);
+   }
 
    if (ext == ".bmp")
    {

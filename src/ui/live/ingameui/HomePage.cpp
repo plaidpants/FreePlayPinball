@@ -124,12 +124,12 @@ void HomePage::BuildPage()
       AddItem(std::make_unique<InGameUIItem>(
          inHolodeck ? "Exit Holodeck"s : "Quit Table"s,
          inHolodeck ? "Save this Holodeck and return to the table list"s : "Select to leave this table and go back to the table list"s,
-         [this]() { m_player->m_ptable->QuitPlayer(Player::CS_CLOSE_CAPTURE_SCREENSHOT); }));
+         [this]() { m_player->m_ptable->QuitPlayer(m_player->IsRoomMode() ? Player::CS_STOP_PLAY : Player::CS_CLOSE_CAPTURE_SCREENSHOT); }));
    }
 
    #ifdef ENABLE_BGFX
    // Replace the picture of the table list, which is otherwise only taken once, when leaving a table which has none
-   if (g_isMobile && m_player->m_vrDevice)
+   if (g_isMobile && m_player->m_vrDevice && !m_player->IsRoomMode())
       AddItem(std::make_unique<InGameUIItem>("Take Table Picture"s, "Select to close this menu and, 2 seconds later, use what you are looking at as the picture of this table in the table list"s,
          [this]()
          {

@@ -103,8 +103,10 @@ Renderer::Renderer(PinTable* const table, VPX::Window* wnd, VideoSyncMode& syncM
    const int nEyes = (m_stereo3D == STEREO_VR || m_stereo3D != STEREO_OFF) ? 2 : 1;
    if (existingRenderDevice != nullptr)
    {
+      // TakePersistentVRHost transfers ownership of the persistent VR RenderDevice to this Renderer;
+      // only DetachRenderDevice() releases ownership when handing it off to the next table switch.
       m_renderDevice = existingRenderDevice;
-      m_ownsRenderDevice = false;
+      m_ownsRenderDevice = true;
    }
    else
    {
