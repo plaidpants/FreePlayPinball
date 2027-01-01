@@ -246,6 +246,7 @@ public:
    bool IsWalkMode() const { return m_walkModeOverride.load(); }
    void SetWalkMode(bool walk) { m_walkModeOverride = walk; }
    bool IsNearActiveTable() const { return m_nearActiveTable.load(); }
+   bool IsHoldingTable() const { return m_tableGrab.IsHolding(); }
    bool IsInPlayZone() const { return m_inPlayZone; }
    Vertex3Ds GetWorldHeadPosition() const { return m_uiHead.m_position; }
    bool GetTeleportArc(Vertex3Ds& origin, Vertex3Ds& target, float& facingYawRad, bool& valid) const;

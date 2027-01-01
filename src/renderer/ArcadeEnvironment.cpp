@@ -830,7 +830,7 @@ void ArcadeEnvironment::RenderTeleportArc(Renderer* const renderer, const Vertex
 
 void ArcadeEnvironment::RenderSelectionAndControllers(Renderer* const renderer, const bool hasSelection, const Vertex3Ds& selCenter, const float selRadius,
    const bool moveMode, const HandMarker hands[2], const bool showHands, const float floorHeightCm,
-   const bool isArcade, const bool hasActiveTable, std::vector<HoverBillboard>* const outControllerLabels)
+   const ControllerContext& ctx, std::vector<HoverBillboard>* const outControllerLabels)
 {
    if (!hasSelection && !showHands)
       return;
@@ -958,7 +958,8 @@ void ArcadeEnvironment::RenderSelectionAndControllers(Renderer* const renderer, 
          addCylY(0.f, 0.008f, 0.011f, 0.014f, 0.028f, 0.034f, 16, uFace, vHW);
 
          // 3. Index Trigger (front curved dark paddle)
-         const bool trigHighlighted = isRight && !moveMode;
+         const bool canTriggerDeactivate = ctx.isHolodeck && ctx.pointingActiveTable;
+         const bool trigHighlighted = isRight && !moveMode && (ctx.pointingHologram || canTriggerDeactivate);
          addBox(-0.008f, 0.008f, -0.030f, -0.006f, 0.026f, 0.044f, trigHighlighted ? uGold : uSlate, trigHighlighted ? vNeon : vHW);
          addBox(-0.007f, 0.007f, -0.036f, -0.022f, 0.036f, 0.050f, trigHighlighted ? uGold : uSlate, trigHighlighted ? vNeon : vHW);
 
@@ -967,12 +968,14 @@ void ArcadeEnvironment::RenderSelectionAndControllers(Renderer* const renderer, 
          const float gripX1 = isRight ? -0.014f : 0.021f;
          const bool gripHighlighted = moveMode;
          addBox(gripX0, gripX1, -0.048f, -0.022f, -0.024f, -0.004f,
-            gripHighlighted ? (isRight ? uCyan : uGold) : uSlate, gripHighlighted ? vNeon : vHW);
+            gripHighlighted ? uCyan : uSlate, gripHighlighted ? vNeon : vHW);
 
          // 5. Thumbstick (outer-front of faceplate: -X on Left, +X on Right)
          const float stickX = side * 0.010f;
          const float stickZ = 0.016f;
-         const bool stickHighlighted = isArcade || (isRight && moveMode);
+         const bool stickHighlighted = moveMode
+            ? (ctx.isGripping && (isRight || ctx.isArcade))
+            : ctx.isArcade;
          addCylY(stickX, stickZ, 0.013f, 0.022f, 0.0045f, 0.0045f, 10, uSlate, vHW); // Stem
          addCylY(stickX, stickZ, 0.021f, 0.025f, 0.0095f, 0.0095f, 12,
             stickHighlighted ? (moveMode && isRight ? uGold : uCyan) : uCap, stickHighlighted ? vNeon : vHW); // Cap rim
@@ -982,7 +985,7 @@ void ArcadeEnvironment::RenderSelectionAndControllers(Renderer* const renderer, 
          const float btnTopX = -side * 0.011f, btnTopZ = 0.016f;
          const float btnBotX = -side * 0.008f, btnBotZ = -0.001f;
          const bool yHighlighted = !isRight; // Y toggles Move Mode
-         const bool xHighlighted = !isRight && !moveMode && hasActiveTable; // X enters Play Mode
+         const bool xHighlighted = !isRight && !moveMode && ctx.isHolodeck && ctx.hasActiveTable && ctx.nearActiveTable;
          addCylY(btnTopX, btnTopZ, 0.013f, 0.0185f, 0.0052f, 0.0052f, 10,
             yHighlighted ? (moveMode ? uCyan : uGold) : uCap, yHighlighted ? vNeon : vHW);
          addCylY(btnBotX, btnBotZ, 0.013f, 0.0185f, 0.0052f, 0.0052f, 10,
@@ -991,17 +994,21 @@ void ArcadeEnvironment::RenderSelectionAndControllers(Renderer* const renderer, 
          // 7. Menu / Meta recessed button (outer-back of faceplate)
          addCylY(side * 0.011f, -0.009f, 0.013f, 0.016f, 0.0042f, 0.0042f, 8, uSlate, vHW);
 
-         // 8. Attached button help callouts (leader line from actual button -> compact pill label)
+         // 8. Attached button help callouts (leader line from actual button -> square-pixel pill label)
          if (outControllerLabels)
          {
             auto addCallout = [&](const Vertex3Ds& btnPos, const Vertex3Ds& labelOffset, const char* text, const bool cyan)
             {
                const Vertex3Ds labelPos { btnPos.x + labelOffset.x, btnPos.y + labelOffset.y, btnPos.z + labelOffset.z };
                addLeader(btnPos, labelPos, cyan ? uCyan : uGold);
+               constexpr int kPillH = 96;
+               constexpr int kPillFontScale = 8;
+               const int textPxW = max(1, static_cast<int>(std::strlen(text))) * (6 * kPillFontScale) - kPillFontScale;
+               const int pillTexW = max(192, ((textPxW + 56 + 7) / 8) * 8);
                HoverBillboard pill;
                pill.position = labelPos;
-               pill.width = clamp(0.036f + 0.0072f * static_cast<float>(std::strlen(text)), 0.075f, 0.165f);
-               pill.height = 0.026f;
+               pill.height = 0.020f;
+               pill.width = pill.height * (static_cast<float>(pillTexW) / static_cast<float>(kPillH));
                pill.title = text;
                pill.cyanBorder = cyan;
                outControllerLabels->push_back(std::move(pill));
@@ -1019,15 +1026,15 @@ void ArcadeEnvironment::RenderSelectionAndControllers(Renderer* const renderer, 
                {
                   addCallout(btnTopPos, { right.x * 0.045f + up.x * 0.068f, right.y * 0.045f + up.y * 0.068f, right.z * 0.045f + up.z * 0.068f }, "Y: DONE", true);
                   addCallout(gripPos,   { right.x * 0.072f - up.x * 0.025f, right.y * 0.072f - up.y * 0.025f, right.z * 0.072f - up.z * 0.025f }, "GRIP: MOVE/SCALE", true);
-                  if (isArcade)
+                  if (ctx.isArcade && ctx.isGripping)
                      addCallout(stickPos, { -right.x * 0.075f + up.x * 0.048f, -right.y * 0.075f + up.y * 0.048f, -right.z * 0.075f + up.z * 0.048f }, "STICK: CARRY", true);
                }
                else
                {
                   addCallout(btnTopPos, { right.x * 0.045f + up.x * 0.068f, right.y * 0.045f + up.y * 0.068f, right.z * 0.045f + up.z * 0.068f }, "Y: MOVE", false);
-                  if (hasActiveTable)
+                  if (ctx.isHolodeck && ctx.hasActiveTable && ctx.nearActiveTable)
                      addCallout(btnBotPos, { right.x * 0.072f + up.x * 0.010f, right.y * 0.072f + up.y * 0.010f, right.z * 0.072f + up.z * 0.010f }, "X: PLAY", true);
-                  if (isArcade)
+                  if (ctx.isArcade)
                      addCallout(stickPos, { -right.x * 0.075f + up.x * 0.048f, -right.y * 0.075f + up.y * 0.048f, -right.z * 0.075f + up.z * 0.048f }, "STICK: WALK", true);
                }
             }
@@ -1036,13 +1043,17 @@ void ArcadeEnvironment::RenderSelectionAndControllers(Renderer* const renderer, 
                if (moveMode)
                {
                   addCallout(gripPos,  { -right.x * 0.075f - up.x * 0.025f, -right.y * 0.075f - up.y * 0.025f, -right.z * 0.075f - up.z * 0.025f }, "GRIP: MOVE/SCALE", true);
-                  addCallout(stickPos, { right.x * 0.078f + up.x * 0.052f, right.y * 0.078f + up.y * 0.052f, right.z * 0.078f + up.z * 0.052f },
-                     isArcade ? "STICK: TURN/TILT" : "STICK: ROTATE/TILT", false);
+                  if (ctx.isGripping)
+                     addCallout(stickPos, { right.x * 0.078f + up.x * 0.052f, right.y * 0.078f + up.y * 0.052f, right.z * 0.078f + up.z * 0.052f },
+                        ctx.isArcade ? "STICK: TURN/TILT" : "STICK: ROTATE/TILT", false);
                }
                else
                {
-                  addCallout(trigPos,  { fwd.x * 0.048f + up.x * 0.032f, fwd.y * 0.048f + up.y * 0.032f, fwd.z * 0.048f + up.z * 0.032f }, "TRIGGER: ACTIVATE", false);
-                  if (isArcade)
+                  if (ctx.pointingHologram)
+                     addCallout(trigPos, { fwd.x * 0.048f + up.x * 0.032f, fwd.y * 0.048f + up.y * 0.032f, fwd.z * 0.048f + up.z * 0.032f }, "TRIGGER: ACTIVATE", false);
+                  else if (canTriggerDeactivate)
+                     addCallout(trigPos, { fwd.x * 0.048f + up.x * 0.032f, fwd.y * 0.048f + up.y * 0.032f, fwd.z * 0.048f + up.z * 0.032f }, "TRIGGER: DEACTIVATE", false);
+                  if (ctx.isArcade)
                      addCallout(stickPos, { right.x * 0.078f + up.x * 0.052f, right.y * 0.078f + up.y * 0.052f, right.z * 0.078f + up.z * 0.052f }, "STICK: TELEPORT", true);
                }
             }
@@ -1193,7 +1204,6 @@ void ArcadeEnvironment::RenderHoverBillboards(Renderer* const renderer, const Ve
    RenderDevice* const rd = renderer->m_renderDevice;
    Shader* const shader = rd->m_basicShader;
 
-   constexpr int W = 768, H = 192;
    const size_t count = min(billboards.size(), std::size(m_billboardSlots));
 
    renderer->SetTrackingReference();
@@ -1213,10 +1223,19 @@ void ArcadeEnvironment::RenderHoverBillboards(Renderer* const renderer, const Ve
    {
       const HoverBillboard& bb = billboards[i];
       BillboardSlot& slot = m_billboardSlots[i];
-      const std::string key = bb.title + "|" + bb.line1 + "|" + bb.line2 + "|" + (bb.cyanBorder ? "C" : "G");
-      if (slot.key != key || !slot.tex)
+      const bool isPill = bb.line1.empty() && bb.line2.empty();
+      constexpr int kPillH = 96;
+      constexpr int kPillFontScale = 8;
+      const int W = isPill
+         ? max(192, ((max(1, static_cast<int>(bb.title.size())) * (6 * kPillFontScale) - kPillFontScale + 56 + 7) / 8) * 8)
+         : 768;
+      const int H = isPill ? kPillH : 192;
+      const std::string key = bb.title + "|" + bb.line1 + "|" + bb.line2 + "|" + (bb.cyanBorder ? "C" : "G") + (isPill ? "P" : "B");
+      if (slot.key != key || !slot.tex || slot.tex->width() != W || slot.tex->height() != H)
       {
          slot.key = key;
+         if (slot.tex && (slot.tex->width() != W || slot.tex->height() != H))
+            slot.tex.reset();
          std::vector<uint32_t> px(W * H, PackRGBA(0, 0, 0, 0));
          const uint32_t bg = PackRGBA(10, 12, 24, 224);
          const uint32_t border = bb.cyanBorder ? PackRGBA(40, 235, 255, 255) : PackRGBA(255, 205, 55, 255);
@@ -1224,8 +1243,8 @@ void ArcadeEnvironment::RenderHoverBillboards(Renderer* const renderer, const Ve
          const uint32_t divider = bb.cyanBorder ? PackRGBA(30, 140, 170, 200) : PackRGBA(170, 130, 35, 200);
          const uint32_t line1Col = PackRGBA(248, 250, 255, 255);
          const uint32_t line2Col = PackRGBA(190, 215, 235, 255);
-         constexpr int cornerR = 20;
-         constexpr int borderW = 5;
+         const int cornerR = isPill ? 16 : 20;
+         const int borderW = isPill ? 4 : 5;
          for (int y = 0; y < H; y++)
          {
             for (int x = 0; x < W; x++)
@@ -1239,7 +1258,6 @@ void ArcadeEnvironment::RenderHoverBillboards(Renderer* const renderer, const Ve
                px[y * W + x] = onEdge ? border : bg;
             }
          }
-         const bool isPill = bb.line1.empty() && bb.line2.empty();
          if (!isPill)
          {
             // Subtle divider under title
@@ -1249,7 +1267,7 @@ void ArcadeEnvironment::RenderHoverBillboards(Renderer* const renderer, const Ve
          }
 
          // Fit text scale automatically if a line is long
-         auto fitScale = [](const std::string& s, const int maxScale)
+         auto fitScale = [W](const std::string& s, const int maxScale)
          {
             if (s.empty()) return maxScale;
             const int maxChars = static_cast<int>(s.size());
@@ -1261,9 +1279,8 @@ void ArcadeEnvironment::RenderHoverBillboards(Renderer* const renderer, const Ve
          };
          if (isPill)
          {
-            const int sc = fitScale(bb.title, 10);
-            const int y0 = max(12, (H - 7 * sc) / 2);
-            DrawCenteredText(px, W, H, bb.title, y0, sc, titleCol);
+            const int y0 = max(8, (H - 7 * kPillFontScale) / 2);
+            DrawCenteredText(px, W, H, bb.title, y0, kPillFontScale, titleCol);
          }
          else
          {
@@ -1280,9 +1297,9 @@ void ArcadeEnvironment::RenderHoverBillboards(Renderer* const renderer, const Ve
       if (!slot.tex)
          continue;
 
-      const bool isPill = bb.line1.empty() && bb.line2.empty();
-      const float halfW = 0.5f * bb.width;
       const float halfH = 0.5f * bb.height;
+      // Preserve exact square texels by matching quad aspect to texture aspect
+      const float halfW = halfH * (static_cast<float>(W) / static_cast<float>(H));
       Vertex3Ds tl, tr, br, bl, norm;
       if (isPill)
       {

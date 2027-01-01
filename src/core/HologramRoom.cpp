@@ -390,7 +390,7 @@ bool HologramRoom::OpenTable(const std::filesystem::path& tablePath)
    bool hasActiveRoom = false;
    bool isArcade = false;
    bool isMr = true;
-   int maxMachines = 4;
+   int maxMachines = 8;
    int totalMachines = 0;
    vector<std::pair<float, float>> occupiedXZ;
    {
@@ -531,9 +531,9 @@ int HologramRoom::GetSubRoomMachineCount(const int subRoom) const
 
 bool HologramRoom::Add(const std::filesystem::path& path)
 {
-   // Enforce total Holodeck machine limit (12 in Virtual Arcade, 4 in Mixed Reality — no per-sub-room cap)
-   int maxMachines = 4;
-   int softWarningCount = 4;
+   // Enforce total Holodeck machine limit (24 in Virtual Arcade, 8 in Mixed Reality — no per-sub-room cap)
+   int maxMachines = 8;
+   int softWarningCount = 8;
    bool isMr = true;
    bool isArcade = false;
    int targetSubRoom = 0;
@@ -1482,8 +1482,16 @@ void HologramRoom::Render(Renderer* const renderer, const bool isLoading)
       std::vector<ArcadeEnvironment::HoverBillboard> billboards;
       const bool showHelp = !isLoading && s_showHelpBillboards.load();
       const bool hasActiveTbl = !m_player->IsRoomMode() && m_player->m_ptable != nullptr;
+      ArcadeEnvironment::ControllerContext ctrlCtx;
+      ctrlCtx.isArcade = isArcade;
+      ctrlCtx.isHolodeck = s_activeRoom.has_value();
+      ctrlCtx.hasActiveTable = hasActiveTbl;
+      ctrlCtx.nearActiveTable = hasActiveTbl && m_player->m_vrDevice->IsNearActiveTable();
+      ctrlCtx.pointingHologram = (visibleSelInst != nullptr);
+      ctrlCtx.pointingActiveTable = (!visibleSelInst && hasActiveTbl && s_activeTablePointed.load());
+      ctrlCtx.isGripping = moveMode && (s_holdingAny.load() || m_player->m_vrDevice->IsHoldingTable());
       s_arcadeEnv.RenderSelectionAndControllers(renderer, hasSelection, selCenter, selRadius, moveMode, handMarkers, true, floorHeight,
-         isArcade, hasActiveTbl, showHelp ? &billboards : nullptr);
+         ctrlCtx, showHelp ? &billboards : nullptr);
 
       // Hovering head-facing 3D instruction billboards over active machine, over selected hologram, & attached to controller buttons
       if (showHelp)
@@ -1503,28 +1511,30 @@ void HologramRoom::Render(Renderer* const renderer, const bool isLoading)
             const int activeSubRoom = ArcadeEnvironment::GetSubRoomAt(wx, wz);
             if (!isArcade || ArcadeEnvironment::IsSubRoomVisible(viewerSubRoom, activeSubRoom))
             {
-               const float sc = max(m_player->m_vrDevice->GetTableScale(), 0.25f);
+               const float sc = max(m_player->m_vrDevice->GetTableScale(), 0.20f);
                const bool nearTable = m_player->m_vrDevice->IsNearActiveTable();
-               // Top card over active table (clamped safely below the 2.95m ceiling)
+               // Top card hovers linearly above the actual playfield + scaled backbox top (clamped below 2.95m ceiling)
+               const float topY = center.y * VPUToMeters + 0.96f * sc;
+               const float margin = clamp(0.18f * sc, 0.06f, 0.22f);
                ArcadeEnvironment::HoverBillboard bb;
-               bb.position = { wx, floorY + clamp(2.05f * sc, 1.25f, 2.52f), wz };
-               bb.width = clamp(0.92f * sc, 0.56f, 0.98f);
+               bb.position = { wx, clamp(topY + margin, floorY + 0.28f, floorY + 2.52f), wz };
+               bb.width = clamp(0.88f * sc, 0.36f, 0.96f);
                bb.height = bb.width * 0.25f;
                bb.cyanBorder = true;
                if (moveMode)
                {
                   bb.title = "ACTIVE TABLE - MOVE MODE";
-                  bb.line1 = "GRIP: MOVE  |  BOTH GRIPS: SCALE";
-                  bb.line2 = isArcade ? "L-STICK: CARRY  |  R-STICK: ROTATE/TILT  |  Y: DONE" : "R-STICK: ROTATE/TILT  |  Y: DONE";
+                  bb.line1 = "GRIP: MOVE    BOTH GRIPS: SCALE";
+                  bb.line2 = isArcade ? "HOLD GRIP + STICKS: CARRY / TILT    Y: DONE" : "HOLD GRIP + R-STICK: ROTATE / TILT    Y: DONE";
                }
                else
                {
                   bb.title = "ACTIVE TABLE";
                   if (s_activeRoom.has_value())
-                     bb.line1 = nearTable ? "PRESS X: PLAY  |  TRIGGER: DEACTIVATE" : "MOVE CLOSER FOR X  |  TRIGGER: DEACTIVATE";
+                     bb.line1 = nearTable ? "PRESS X: PLAY    TRIGGER: DEACTIVATE" : "MOVE CLOSER FOR X    TRIGGER: DEACTIVATE";
                   else
                      bb.line1 = nearTable ? "PRESS X: ENTER PLAY MODE" : "MOVE CLOSER TO PRESS X FOR PLAY MODE";
-                  bb.line2 = isArcade ? "PRESS Y: MOVE TABLE  |  L/R STICK: WALK/TELEPORT" : "PRESS Y: MOVE TABLE";
+                  bb.line2 = isArcade ? "PRESS Y: MOVE TABLE    STICKS: WALK / TELEPORT" : "PRESS Y: MOVE TABLE";
                }
                billboards.push_back(std::move(bb));
             }
@@ -1532,7 +1542,7 @@ void HologramRoom::Render(Renderer* const renderer, const bool isLoading)
          if (visibleSelInst && visibleSelInst->model && visibleSelInst->model->hologram)
          {
             const Hologram& holo = *visibleSelInst->model->hologram;
-            const float sc = max(visibleSelInst->placement.scale, 0.25f);
+            const float sc = max(visibleSelInst->placement.scale, 0.20f);
             std::string shortName = holo.m_name;
             if (const size_t paren = shortName.find('('); paren != std::string::npos && paren > 2)
                shortName = shortName.substr(0, paren);
@@ -1542,16 +1552,18 @@ void HologramRoom::Render(Renderer* const renderer, const bool isLoading)
                shortName = shortName.substr(0, 26);
 
             ArcadeEnvironment::HoverBillboard bb;
-            const float rawTop = max(1.25f, (holo.m_max[1] + 0.25f) * sc);
-            bb.position = { selCenter.x, floorY + clamp(rawTop, 1.25f, 2.52f), selCenter.z };
-            bb.width = clamp(0.92f * sc, 0.56f, 0.98f);
+            const float baseY = holo.m_min[1] > 0.05f ? -holo.m_min[1] : 0.f;
+            const float topY = 0.01f * visibleSelInst->placement.height + (holo.m_max[1] + baseY) * sc;
+            const float margin = clamp(0.18f * sc, 0.06f, 0.22f);
+            bb.position = { selCenter.x, clamp(topY + margin, floorY + 0.28f, floorY + 2.52f), selCenter.z };
+            bb.width = clamp(0.88f * sc, 0.36f, 0.96f);
             bb.height = bb.width * 0.25f;
             bb.cyanBorder = moveMode;
             if (moveMode)
             {
                bb.title = shortName + " - MOVE";
-               bb.line1 = "GRIP: MOVE  |  BOTH GRIPS: SCALE";
-               bb.line2 = isArcade ? "L-STICK: CARRY  |  R-STICK: ROTATE/TILT  |  Y: DONE" : "R-STICK: ROTATE/TILT  |  Y: DONE";
+               bb.line1 = "GRIP: MOVE    BOTH GRIPS: SCALE";
+               bb.line2 = isArcade ? "HOLD GRIP + STICKS: CARRY / TILT    Y: DONE" : "HOLD GRIP + R-STICK: ROTATE / TILT    Y: DONE";
             }
             else
             {
@@ -1583,13 +1595,13 @@ void HologramRoom::Render(Renderer* const renderer, const bool isLoading)
 
       std::vector<ArcadeEnvironment::HoverBillboard> billboards;
       ArcadeEnvironment::HoverBillboard sideBB;
-      sideBB.position = { wx + rx * sideOffset, floorY + clamp(1.38f * sc, 1.05f, 1.65f), wz + rz * sideOffset };
+      sideBB.position = { wx + rx * sideOffset, clamp(center.y * VPUToMeters + 0.45f * sc, floorY + 0.40f, floorY + 1.65f), wz + rz * sideOffset };
       sideBB.width = 0.88f;
-      sideBB.height = 0.24f;
+      sideBB.height = 0.22f;
       sideBB.cyanBorder = true;
       sideBB.title = "PLAY MODE - PRESS X TO EXIT";
-      sideBB.line1 = "TRIGGERS: FLIPPERS  |  GRIPS: MAGNA / LUT";
-      sideBB.line2 = "L-STICK: NUDGE  |  R-STICK: PLUNGER  |  A: START  B: COIN";
+      sideBB.line1 = "TRIGGERS: FLIPPERS    GRIPS: MAGNA / LUT";
+      sideBB.line2 = "L-STICK: NUDGE    R-STICK: PLUNGER    A: START  B: COIN";
       billboards.push_back(std::move(sideBB));
       s_arcadeEnv.RenderHoverBillboards(renderer, m_player->m_vrDevice->GetWorldHeadPosition(), billboards);
    }
@@ -1726,7 +1738,7 @@ void HologramRoom::Render(Renderer* const renderer, const bool isLoading)
       rd->m_hologramLamps = lamps;
       shader->SetVector(ShaderUniform::staticColor_Alpha, 1.f, 1.f, 1.f, 1.f);
       shader->SetTechnique(ShaderTechnique::unshaded_with_texture);
-      shader->SetTexture(ShaderUniform::tex_base_color, model.atlas.get(), false, instance.detail == Hologram::Near ? SamplerFilter::SF_ANISOTROPIC : SamplerFilter::SF_TRILINEAR, SamplerAddressMode::SA_CLAMP,
+      shader->SetTexture(ShaderUniform::tex_base_color, model.atlas.get(), false, SamplerFilter::SF_ANISOTROPIC, SamplerAddressMode::SA_CLAMP,
          SamplerAddressMode::SA_CLAMP);
       static constexpr Vertex3Ds pos { 0.f, 0.f, 0.f };
       uint32_t start = 0;

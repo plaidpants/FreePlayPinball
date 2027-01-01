@@ -70,9 +70,19 @@ public:
       std::string line2;
       bool cyanBorder = false;
    };
+   struct ControllerContext
+   {
+      bool isArcade = false;
+      bool isHolodeck = false;
+      bool hasActiveTable = false;
+      bool nearActiveTable = false;
+      bool pointingHologram = false;
+      bool pointingActiveTable = false;
+      bool isGripping = false;
+   };
    void RenderSelectionAndControllers(Renderer* renderer, bool hasSelection, const Vertex3Ds& selCenter, float selRadius,
       bool moveMode, const HandMarker hands[2], bool showHands, float floorHeightCm,
-      bool isArcade = false, bool hasActiveTable = false, std::vector<HoverBillboard>* outControllerLabels = nullptr);
+      const ControllerContext& ctx = {}, std::vector<HoverBillboard>* outControllerLabels = nullptr);
    void RenderHoverBillboards(Renderer* renderer, const Vertex3Ds& headPos, const std::vector<HoverBillboard>& billboards);
 
 private:

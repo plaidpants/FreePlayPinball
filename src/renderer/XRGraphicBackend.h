@@ -38,15 +38,19 @@ public:
 
    int64_t SelectDepthSwapchainFormat(const std::vector<int64_t>& formats)
    {
+      // Prefer our highest-precision supported depth format (e.g. D32F > D24S8 > D16) rather than
+      // the runtime's first entry, which on Quest can be D16 and cause distance z-fighting.
       const std::vector<int64_t>& supportSwapchainFormats = GetSupportedDepthSwapchainFormats();
-      const std::vector<int64_t>::const_iterator& swapchainFormatIt
-         = std::find_first_of(formats.begin(), formats.end(), std::begin(supportSwapchainFormats), std::end(supportSwapchainFormats));
-      if (swapchainFormatIt == formats.end())
+      for (const int64_t preferred : supportSwapchainFormats)
       {
-         PLOGE << "ERROR: Unable to find supported Depth Swapchain Format";
-         assert(false);
-         return 0;
+         if (std::find(formats.begin(), formats.end(), preferred) != formats.end())
+         {
+            PLOGI << "Selected OpenXR depth swapchain format: " << preferred;
+            return preferred;
+         }
       }
-      return *swapchainFormatIt;
+      PLOGE << "ERROR: Unable to find supported Depth Swapchain Format";
+      assert(false);
+      return 0;
    }
 };

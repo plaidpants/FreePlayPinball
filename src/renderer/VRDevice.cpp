@@ -2467,8 +2467,8 @@ void VRDevice::UpdateArcadeLocomotion(const bool allowed, const XrPosef& rawHead
          const std::lock_guard lock(m_teleportMutex);
          m_teleportArcActive = false;
       }
-      // Still allow Right Stick rotate (360) and front-to-back tilt while gripping a machine in Mixed Reality Move Mode
-      if (activeRoom.has_value() && m_grabEnabled && m_xrInputHandler)
+      // Allow Right Stick rotate (360) and front-to-back tilt while gripping a machine in Mixed Reality and standalone Move Mode
+      if (m_grabEnabled && m_xrInputHandler)
       {
          const bool holdingActiveTable = m_tableGrab.IsHolding();
          const bool holdingHologram = HologramRoom::IsHoldingAny();
