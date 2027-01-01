@@ -71,6 +71,18 @@ namespace
 constexpr float MaxBrightness = 16.f; // Of lamps
 constexpr float VPUToMeters = static_cast<float>(0.0254 * 1.0625 / 50.);
 
+std::atomic<bool> s_activeTablePointed = false;
+
+// Clamp hologram XZ bounds to realistic pinball cabinet dimensions so stray VR-room/prop vertices
+// on VR mod tables cannot create invisible obstacles or push Play Spot teleport targets far out front.
+void GetCabinetFootprintXZ(const Hologram& h, float& minX, float& maxX, float& minZ, float& maxZ)
+{
+   minX = clamp(h.m_min[0], -0.45f, -0.25f);
+   maxX = clamp(h.m_max[0],  0.25f,  0.45f);
+   minZ = clamp(h.m_min[2], -0.78f, -0.45f);
+   maxZ = clamp(h.m_max[2],  0.45f,  0.72f);
+}
+
 std::filesystem::path GetFolder() { return g_app->m_fileLocator.GetAppPath(FileLocator::AppSubFolder::Preferences) / "holograms"; }
 
 // Position in the room of a copy, from meters to the tracking space in VP units
@@ -610,7 +622,7 @@ bool HologramRoom::Add(const std::filesystem::path& path)
       PLOGI << std::format("Hologram of '{}' added to subRoom {}, {} in the holodeck", instance.model->hologram->m_name, targetSubRoom, s_instances.size());
    }
    s_roomDirty = true;
-   SaveActiveRoom();
+   SaveActiveRoomIfNeeded();
    if (totalAfter > softWarningCount)
       Notify(std::format("Added ({}/{}) — {} performance may drop above {} machines", totalAfter, maxMachines, isMr ? "Mixed Reality" : "Holodeck", softWarningCount), 4000);
    return true;
@@ -635,9 +647,9 @@ bool HologramRoom::RemoveAt(const size_t instanceIndex)
          s_selectedIndex--;
    }
    s_roomDirty = true;
-   SaveActiveRoom();
+   SaveActiveRoomIfNeeded();
    if (!removedName.empty())
-      Notify(std::format("Removed {} from Holodeck", removedName), 2000);
+      Notify(std::format("Removed {}", removedName), 2000);
    return true;
 }
 
@@ -662,7 +674,7 @@ void HologramRoom::RemoveAll()
       s_selectedIndex = -1;
    }
    s_roomDirty = true;
-   SaveActiveRoom();
+   SaveActiveRoomIfNeeded();
 }
 
 void HologramRoom::RequestPendingRoomLoad(const string& roomId)
@@ -825,13 +837,10 @@ bool HologramRoom::SaveActiveRoom()
       const std::lock_guard lock(s_mutex);
       if (!s_activeRoom.has_value())
       {
-         // Default to MR room if user started from a table and added holograms without explicitly picking a room
-         PersistentRoom::EnsureDefaultRooms();
-         const bool isMr = !m_player || !m_player->m_renderer || m_player->m_renderer->m_vrApplyColorKey;
-         const string defaultId = isMr ? "mr_default"s : "arcade_default"s;
-         s_activeRoom = PersistentRoom::LoadRoom(defaultId).value_or(
-            PersistentRoom::CreateDefaultManifest(defaultId, isMr ? "Mixed Reality Holodeck"s : "Virtual Arcade Holodeck"s,
-               isMr ? PersistentRoom::RoomType::MixedReality : PersistentRoom::RoomType::VirtualArcade));
+         // Standalone table sessions (launched from the table list, not a Holodeck) are temporary
+         // and must never overwrite the saved Mixed Reality or Virtual Arcade Holodecks.
+         s_roomDirty = false;
+         return false;
       }
       manifest = *s_activeRoom;
       manifest.machines.clear();
@@ -1340,7 +1349,7 @@ void HologramRoom::Model::UpdateDisplay(const size_t sample)
       display->SetIsOpaque(true);
 }
 
-void HologramRoom::Render(Renderer* const renderer)
+void HologramRoom::Render(Renderer* const renderer, const bool isLoading)
 {
    const std::lock_guard lock(s_mutex);
    const bool isArcade = s_activeRoom.has_value() && s_activeRoom->IsVirtualArcade();
@@ -1387,7 +1396,9 @@ void HologramRoom::Render(Renderer* const renderer)
                continue;
             if (!ArcadeEnvironment::IsSubRoomVisible(viewerSubRoom, inst.subRoom))
                continue;
-            addSpot(inst.placement.x, inst.placement.y, inst.placement.yaw, inst.placement.scale, inst.model->hologram->m_max[2]);
+            float bMinX, bMaxX, bMinZ, bMaxZ;
+            GetCabinetFootprintXZ(*inst.model->hologram, bMinX, bMaxX, bMinZ, bMaxZ);
+            addSpot(inst.placement.x, inst.placement.y, inst.placement.yaw, inst.placement.scale, bMaxZ);
          }
          if (!m_player->IsRoomMode() && m_player->m_ptable)
          {
@@ -1403,7 +1414,7 @@ void HologramRoom::Render(Renderer* const renderer)
             const int activeSubRoom = ArcadeEnvironment::GetSubRoomAt(-0.01f * plX, -0.01f * plY);
             if (ArcadeEnvironment::IsSubRoomVisible(viewerSubRoom, activeSubRoom))
             {
-               const float halfL = 0.5f * (tbl->m_bottom - tbl->m_top) * VPUToMeters + 0.08f;
+               const float halfL = clamp(0.5f * (tbl->m_bottom - tbl->m_top) * VPUToMeters + 0.08f, 0.45f, 0.72f);
                addSpot(plX, plY, yawDeg, scale, halfL);
             }
          }
@@ -1415,6 +1426,7 @@ void HologramRoom::Render(Renderer* const renderer)
    // (and suppress selection ring while actively aiming the teleport arc so only one visual is active)
    if (!inPlayZone)
    {
+      const bool moveMode = m_player->m_vrDevice->IsViewAdjustMode();
       bool hasSelection = false;
       Vertex3Ds selCenter { 0.f, 0.f, 0.f };
       float selRadius = 0.55f;
@@ -1437,6 +1449,23 @@ void HologramRoom::Render(Renderer* const renderer)
             selCenter = { -0.01f * selInst->placement.x, 0.f, -0.01f * selInst->placement.y };
             selRadius = max(0.35f, 0.62f * selInst->placement.scale);
          }
+         else if (moveMode && !isLoading && s_activeTablePointed.load() && !m_player->IsRoomMode() && m_player->m_ptable)
+         {
+            // Highlight the active table in Move Mode just like holograms since it moves with the same controls
+            const PinTable* const tbl = m_player->m_ptable;
+            const Matrix3D toTracking = m_player->m_vrDevice->GetSpaceToTracking(PartGroupData::SpaceReference::SR_PLAYFIELD);
+            const float centerX = 0.5f * (tbl->m_left + tbl->m_right), centerY = 0.5f * (tbl->m_top + tbl->m_bottom);
+            const Vertex3Ds center = toTracking.MultiplyVectorNoPerspective({ centerX, centerY, 0.f });
+            const float wx = center.x * VPUToMeters;
+            const float wz = center.z * VPUToMeters;
+            const int activeSubRoom = ArcadeEnvironment::GetSubRoomAt(wx, wz);
+            if (!isArcade || ArcadeEnvironment::IsSubRoomVisible(viewerSubRoom, activeSubRoom))
+            {
+               hasSelection = true;
+               selCenter = { wx, 0.f, wz };
+               selRadius = max(0.35f, 0.62f * m_player->m_vrDevice->GetTableScale());
+            }
+         }
       }
       VRDevice::ControllerPose leftPose, rightPose;
       m_player->m_vrDevice->GetControllerPoses(leftPose, rightPose);
@@ -1449,11 +1478,10 @@ void HologramRoom::Render(Renderer* const renderer)
       handMarkers[1].position = rightPose.position;
       handMarkers[1].orientation[0] = rightPose.orientation.x; handMarkers[1].orientation[1] = rightPose.orientation.y;
       handMarkers[1].orientation[2] = rightPose.orientation.z; handMarkers[1].orientation[3] = rightPose.orientation.w;
-      const bool moveMode = m_player->m_vrDevice->IsViewAdjustMode();
       s_arcadeEnv.RenderSelectionAndControllers(renderer, hasSelection, selCenter, selRadius, moveMode, handMarkers, true, floorHeight);
 
-      // Hovering head-facing 3D instruction billboards over active machine, beside active machine (Play Controls), & over selected hologram
-      if (s_showHelpBillboards.load())
+      // Hovering head-facing 3D instruction billboards over active machine & over selected hologram (wait until loading finishes)
+      if (!isLoading && s_showHelpBillboards.load())
       {
          std::vector<ArcadeEnvironment::HoverBillboard> billboards;
          const float floorY = 0.01f * floorHeight;
@@ -1529,7 +1557,7 @@ void HologramRoom::Render(Renderer* const renderer)
             s_arcadeEnv.RenderHoverBillboards(renderer, headPos, billboards);
       }
    }
-   else if (s_showHelpBillboards.load() && !m_player->IsRoomMode() && m_player->m_ptable)
+   else if (!isLoading && s_showHelpBillboards.load() && !m_player->IsRoomMode() && m_player->m_ptable)
    {
       // Side card beside the active table explaining Play Mode controls (only shown once in Play Mode)
       const PinTable* const tbl = m_player->m_ptable;
@@ -1768,8 +1796,9 @@ bool HologramRoom::IsInsideAnyMachine(const float x, const float z, const Active
       if (instance.switchingOut || !instance.model || !instance.model->hologram)
          continue;
       const VRTableGrab::Placement& pl = instance.placement;
-      const Hologram& h = *instance.model->hologram;
-      if (checkBox(pl.x, pl.y, pl.yaw, pl.scale, h.m_min[0], h.m_max[0], h.m_min[2], h.m_max[2]))
+      float bMinX, bMaxX, bMinZ, bMaxZ;
+      GetCabinetFootprintXZ(*instance.model->hologram, bMinX, bMaxX, bMinZ, bMaxZ);
+      if (checkBox(pl.x, pl.y, pl.yaw, pl.scale, bMinX, bMaxX, bMinZ, bMaxZ))
          return true;
    }
    return false;
@@ -1820,8 +1849,9 @@ void HologramRoom::ResolveMachineCollision(const float fromX, const float fromZ,
       if (instance.switchingOut || !instance.model || !instance.model->hologram)
          continue;
       const VRTableGrab::Placement& pl = instance.placement;
-      const Hologram& h = *instance.model->hologram;
-      resolveBox(pl.x, pl.y, pl.yaw, pl.scale, h.m_min[0], h.m_max[0], h.m_min[2], h.m_max[2]);
+      float bMinX, bMaxX, bMinZ, bMaxZ;
+      GetCabinetFootprintXZ(*instance.model->hologram, bMinX, bMaxX, bMinZ, bMaxZ);
+      resolveBox(pl.x, pl.y, pl.yaw, pl.scale, bMinX, bMaxX, bMinZ, bMaxZ);
    }
 }
 
@@ -1865,8 +1895,9 @@ bool HologramRoom::FindTeleportSnapSpot(const float aimX, const float aimZ, cons
       if (instance.switchingOut || !instance.model || !instance.model->hologram)
          continue;
       const VRTableGrab::Placement& pl = instance.placement;
-      const Hologram& h = *instance.model->hologram;
-      testMachine(pl.x, pl.y, pl.yaw, pl.scale, h.m_min[0], h.m_max[0], h.m_min[2], h.m_max[2]);
+      float bMinX, bMaxX, bMinZ, bMaxZ;
+      GetCabinetFootprintXZ(*instance.model->hologram, bMinX, bMaxX, bMinZ, bMaxZ);
+      testMachine(pl.x, pl.y, pl.yaw, pl.scale, bMinX, bMaxX, bMinZ, bMaxZ);
    }
    return found;
 }
@@ -1984,10 +2015,12 @@ void HologramRoom::UpdateGrab(const bool grabEnabled, const bool allowPointActiv
                continue;
             const VRTableGrab::Placement& placement = instance.placement;
             const Hologram& hologram = *instance.model->hologram;
+            float bMinX, bMaxX, bMinZ, bMaxZ;
+            GetCabinetFootprintXZ(hologram, bMinX, bMaxX, bMinZ, bMaxZ);
             const float yaw = ANGTORAD(placement.yaw), c = cosf(yaw) / placement.scale, s = sinf(yaw) / placement.scale;
             const float x = p.x + 0.01f * placement.x, z = p.z + 0.01f * placement.y;
             const float distance = getDistance(c * x - s * z, s * x + c * z, c * dx - s * dz, s * dx + c * dz,
-               hologram.m_min[0] - 0.12f, hologram.m_max[0] + 0.12f, hologram.m_min[2] - 0.12f, hologram.m_max[2] + 0.12f);
+               bMinX - 0.12f, bMaxX + 0.12f, bMinZ - 0.12f, bMaxZ + 0.12f);
             if (distance < best)
             {
                best = distance;
@@ -1999,7 +2032,12 @@ void HologramRoom::UpdateGrab(const bool grabEnabled, const bool allowPointActiv
          }
       }
       if (hand == selectHand)
+      {
          pointingAtActiveTable = hitActiveTable;
+         // Keep the active table highlighted while pointing at it (or while actively gripping it in Move Mode)
+         const bool grippingActive = grabEnabled && hands[hand].holding && held[hand] == nullptr && hasActiveTable && s_activeTablePointed.load();
+         s_activeTablePointed = hitActiveTable || grippingActive;
+      }
 
       if (grabEnabled)
       {

@@ -3463,7 +3463,7 @@ bool Renderer::RenderHologramsForLoading()
    SetupShaders();
    m_renderDevice->SetRenderTarget("Loading Holograms"s, GetMSAABackBufferTexture());
    m_renderDevice->Clear(clearType::TARGET | clearType::ZBUFFER, 0x00000000);
-   g_pplayer->m_holograms->Render(this);
+   g_pplayer->m_holograms->Render(this, true);
 
    if (GetMSAABackBufferTexture() != GetBackBufferTexture())
    {

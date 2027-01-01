@@ -108,7 +108,7 @@ public:
    static void SetShowHelpBillboards(bool show) { s_showHelpBillboards.store(show); }
 
    void Update(); // Called for each frame by the logic thread
-   void Render(Renderer* renderer); // Called while the scene is prepared
+   void Render(Renderer* renderer, const bool isLoading = false); // Called while the scene is prepared
 
    // Called by the render thread when moving things by hand or pointing to activate.
    // Takes the hands which point at a hologram (they are then released for the table).

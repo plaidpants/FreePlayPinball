@@ -94,7 +94,9 @@ void HologramPage::BuildPage()
    }
    else
    {
-      AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Header, "Holodecks"s));
+      AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Header, "Holodecks (Temporary Session)"s));
+      AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Info,
+         "Holograms added from a standalone table are temporary and will not overwrite your saved Holodecks"s));
    }
 
    for (const PersistentRoom::Manifest& r : allRooms)
