@@ -2387,10 +2387,7 @@ void VRDevice::UpdateTableGrab()
    #endif
    if (isRoomMode || !m_grabEnabled || !table)
       return;
-   // Right controller initiates single-hand move; left controller only joins for two-hand scaling
-   if (m_controllerPoses[1].tracked && !hands[1].holding)
-      hands[0].holding = false;
-   // Only initiate grabbing the active table if actually pointing at it (not while pointing at empty space or another machine)
+   // Either Left or Right Grip can initiate grabbing the pointed active table, and the other Grip joins for two-hand scaling
    if (!m_tableGrab.IsHolding() && !pointingAtActiveTable)
    {
       hands[0].holding = false;

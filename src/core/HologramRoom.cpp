@@ -72,6 +72,7 @@ constexpr float MaxBrightness = 16.f; // Of lamps
 constexpr float VPUToMeters = static_cast<float>(0.0254 * 1.0625 / 50.);
 
 std::atomic<bool> s_activeTablePointed = false;
+std::atomic<bool> s_pendingDeactivate = false;
 
 // Clamp hologram XZ bounds to realistic pinball cabinet dimensions so stray VR-room/prop vertices
 // on VR mod tables cannot create invisible obstacles or push Play Spot teleport targets far out front.
@@ -1449,9 +1450,9 @@ void HologramRoom::Render(Renderer* const renderer, const bool isLoading)
             selCenter = { -0.01f * selInst->placement.x, 0.f, -0.01f * selInst->placement.y };
             selRadius = max(0.35f, 0.62f * selInst->placement.scale);
          }
-         else if (moveMode && !isLoading && s_activeTablePointed.load() && !m_player->IsRoomMode() && m_player->m_ptable)
+         else if ((moveMode || s_activeRoom.has_value()) && !isLoading && s_activeTablePointed.load() && !m_player->IsRoomMode() && m_player->m_ptable)
          {
-            // Highlight the active table in Move Mode just like holograms since it moves with the same controls
+            // Highlight the pointed active table in Move Mode (cyan) and Holodeck Browse Mode (gold, Trigger to deactivate)
             const PinTable* const tbl = m_player->m_ptable;
             const Matrix3D toTracking = m_player->m_vrDevice->GetSpaceToTracking(PartGroupData::SpaceReference::SR_PLAYFIELD);
             const float centerX = 0.5f * (tbl->m_left + tbl->m_right), centerY = 0.5f * (tbl->m_top + tbl->m_bottom);
@@ -1489,13 +1490,14 @@ void HologramRoom::Render(Renderer* const renderer, const bool isLoading)
       {
          const float floorY = 0.01f * floorHeight;
          const Vertex3Ds headPos = m_player->m_vrDevice->GetWorldHeadPosition();
-         if (!m_player->IsRoomMode() && m_player->m_ptable)
+         const bool showActiveCard = !m_player->IsRoomMode() && m_player->m_ptable
+            && (!moveMode || (s_activeTablePointed.load() && !visibleSelInst));
+         if (showActiveCard)
          {
             const PinTable* const tbl = m_player->m_ptable;
             const Matrix3D toTracking = m_player->m_vrDevice->GetSpaceToTracking(PartGroupData::SpaceReference::SR_PLAYFIELD);
             const float centerX = 0.5f * (tbl->m_left + tbl->m_right), centerY = 0.5f * (tbl->m_top + tbl->m_bottom);
             const Vertex3Ds center = toTracking.MultiplyVectorNoPerspective({ centerX, centerY, 0.f });
-            const Vertex3Ds rightVec = toTracking.MultiplyVectorNoPerspective({ centerX + 1000.f, centerY, 0.f }) - center;
             const float wx = center.x * VPUToMeters;
             const float wz = center.z * VPUToMeters;
             const int activeSubRoom = ArcadeEnvironment::GetSubRoomAt(wx, wz);
@@ -1512,13 +1514,16 @@ void HologramRoom::Render(Renderer* const renderer, const bool isLoading)
                if (moveMode)
                {
                   bb.title = "ACTIVE TABLE - MOVE MODE";
-                  bb.line1 = "RIGHT GRIP: MOVE  |  BOTH GRIPS: SCALE";
+                  bb.line1 = "GRIP: MOVE  |  BOTH GRIPS: SCALE";
                   bb.line2 = isArcade ? "L-STICK: CARRY  |  R-STICK: ROTATE/TILT  |  Y: DONE" : "R-STICK: ROTATE/TILT  |  Y: DONE";
                }
                else
                {
                   bb.title = "ACTIVE TABLE";
-                  bb.line1 = nearTable ? "PRESS X: ENTER PLAY MODE" : "MOVE CLOSER TO PRESS X FOR PLAY MODE";
+                  if (s_activeRoom.has_value())
+                     bb.line1 = nearTable ? "PRESS X: PLAY  |  TRIGGER: DEACTIVATE" : "MOVE CLOSER FOR X  |  TRIGGER: DEACTIVATE";
+                  else
+                     bb.line1 = nearTable ? "PRESS X: ENTER PLAY MODE" : "MOVE CLOSER TO PRESS X FOR PLAY MODE";
                   bb.line2 = isArcade ? "PRESS Y: MOVE TABLE  |  L/R STICK: WALK/TELEPORT" : "PRESS Y: MOVE TABLE";
                }
                billboards.push_back(std::move(bb));
@@ -1545,7 +1550,7 @@ void HologramRoom::Render(Renderer* const renderer, const bool isLoading)
             if (moveMode)
             {
                bb.title = shortName + " - MOVE";
-               bb.line1 = "RIGHT GRIP: MOVE  |  BOTH GRIPS: SCALE";
+               bb.line1 = "GRIP: MOVE  |  BOTH GRIPS: SCALE";
                bb.line2 = isArcade ? "L-STICK: CARRY  |  R-STICK: ROTATE/TILT  |  Y: DONE" : "R-STICK: ROTATE/TILT  |  Y: DONE";
             }
             else
@@ -1560,7 +1565,7 @@ void HologramRoom::Render(Renderer* const renderer, const bool isLoading)
             s_arcadeEnv.RenderHoverBillboards(renderer, headPos, billboards);
       }
    }
-   else if (!isLoading && s_showHelpBillboards.load() && !m_player->IsRoomMode() && m_player->m_ptable)
+   else if (s_activeRoom.has_value() && !isLoading && s_showHelpBillboards.load() && !m_player->IsRoomMode() && m_player->m_ptable)
    {
       // Side card beside the active table explaining Play Mode controls (only shown once in Play Mode)
       const PinTable* const tbl = m_player->m_ptable;
@@ -1983,13 +1988,12 @@ void HologramRoom::UpdateGrab(const bool grabEnabled, const bool allowPointActiv
    const int selectHand = aimHands[1].holding ? 1 : 0;
    constexpr float maxActivateDist = 2.3f; // Must be near enough to play to select/activate in Browse/Walk mode
    const float maxSelectDist = grabEnabled ? 6.0f : maxActivateDist;
-   for (int hand = 0; hand < 2; hand++)
+   // Raycast once from the selection controller (Right controller, falling back to Left if Right is not tracked)
+   Instance* selectedPointed = nullptr;
+   int selectedPointedIndex = -1;
+   bool hitActiveTable = false;
    {
-      Instance* pointed = nullptr;
-      int pointedIndex = -1;
-      float hitDist = FLT_MAX;
-      bool hitActiveTable = false;
-      const VRTableGrab::Hand& aim = aimHands[hand];
+      const VRTableGrab::Hand& aim = aimHands[selectHand];
       const float* const q = aim.orientation;
       const float fx = -2.f * (q[0] * q[2] + q[3] * q[1]);
       const float fz = 2.f * (q[0] * q[0] + q[1] * q[1]) - 1.f;
@@ -2029,66 +2033,82 @@ void HologramRoom::UpdateGrab(const bool grabEnabled, const bool allowPointActiv
             if (distance < best)
             {
                best = distance;
-               pointed = &instance;
-               pointedIndex = static_cast<int>(i);
-               hitDist = distance;
+               selectedPointed = &instance;
+               selectedPointedIndex = static_cast<int>(i);
                hitActiveTable = false;
             }
          }
       }
-      if (hand == selectHand)
-      {
-         pointingAtActiveTable = hitActiveTable;
-         // Keep the active table highlighted while pointing at it (or while actively gripping it in Move Mode)
-         const bool grippingActive = grabEnabled && hands[hand].holding && held[hand] == nullptr && hasActiveTable && s_activeTablePointed.load();
-         s_activeTablePointed = hitActiveTable || grippingActive;
-      }
+   }
 
-      if (grabEnabled)
+   pointingAtActiveTable = hitActiveTable;
+   if (grabEnabled)
+   {
+      // Release any hand that let go of Grip first
+      for (int hand = 0; hand < 2; hand++)
+         if (!hands[hand].holding)
+            held[hand] = nullptr;
+
+      // Either Left or Right Grip can initiate grabbing the pointed machine, and the other Grip joins for 2-hand move/scale
+      for (int hand = 0; hand < 2; hand++)
       {
-         if (hand == selectHand)
+         if (hands[hand].holding && !wasHolding[hand])
          {
-            if (hands[hand].holding && !wasHolding[hand])
-               held[hand] = pointed;
-            else if (!hands[hand].holding)
-               held[hand] = nullptr;
+            const int other = 1 - hand;
+            if (hands[other].holding && wasHolding[other])
+               held[hand] = held[other]; // Join whatever the other hand is already gripping (hologram or active table)
+            else
+               held[hand] = selectedPointed;
          }
-         else
+      }
+   }
+   else
+   {
+      held[0] = nullptr;
+      held[1] = nullptr;
+   }
+
+   // Keep the active table highlighted while pointing at it (or while actively gripping it with either hand in Move Mode)
+   const bool grippingActive = grabEnabled && hasActiveTable && s_activeTablePointed.load()
+      && ((hands[0].holding && held[0] == nullptr) || (hands[1].holding && held[1] == nullptr));
+   s_activeTablePointed = hitActiveTable || grippingActive;
+
+   const bool anyGripping = grabEnabled && (hands[0].holding || hands[1].holding);
+   if (!anyGripping)
+   {
+      if (selectedPointed)
+      {
+         selectedPointed->pointed = true;
+         if (selectedPointedIndex >= 0)
+            s_selectedIndex = selectedPointedIndex;
+         if (allowPointActivate && selectedPointed->model && selectedPointed->model->hologram)
          {
-            // Secondary hand (left) only joins the primary hand's grabbed machine for two-hand scaling
-            if (hands[hand].holding && !wasHolding[hand])
-               held[hand] = held[selectHand];
-            else if (!hands[hand].holding || held[selectHand] == nullptr)
-               held[hand] = nullptr;
+            if (s_pointedName.empty())
+               s_pointedName = selectedPointed->model->hologram->m_name + " — Pull Trigger to activate"s;
+            if (triggerHeld[selectHand] && !wasTriggerHeld[selectHand] && selectedPointedIndex >= 0)
+               s_pendingActivateIndex = selectedPointedIndex;
          }
       }
       else
       {
-         held[hand] = nullptr;
-      }
-      wasHolding[hand] = hands[hand].holding;
-
-      if (hand == selectHand && !hands[hand].holding)
-      {
-         if (pointed)
+         if (hitActiveTable && allowPointActivate && s_activeRoom.has_value())
          {
-            pointed->pointed = true;
-            if (pointedIndex >= 0)
-               s_selectedIndex = pointedIndex;
-            if (allowPointActivate && pointed->model && pointed->model->hologram)
-            {
-               if (s_pointedName.empty())
-                  s_pointedName = pointed->model->hologram->m_name + " — Pull Trigger to activate"s;
-               if (triggerHeld[hand] && !wasTriggerHeld[hand] && pointedIndex >= 0)
-                  s_pendingActivateIndex = pointedIndex;
-            }
+            if (s_pointedName.empty())
+               s_pointedName = "Active Table — Pull Trigger to deactivate"s;
+            if (triggerHeld[selectHand] && !wasTriggerHeld[selectHand])
+               s_pendingDeactivate = true;
          }
-         else if (!g_pplayer || !g_pplayer->m_liveUI || !g_pplayer->m_liveUI->IsInGameUIOpened())
+         if (!g_pplayer || !g_pplayer->m_liveUI || !g_pplayer->m_liveUI->IsInGameUIOpened())
          {
             // Pointing away from any hologram (and menu not open): clear selection so no yellow floor ring lingers
             s_selectedIndex = -1;
          }
       }
+   }
+
+   for (int hand = 0; hand < 2; hand++)
+   {
+      wasHolding[hand] = hands[hand].holding;
       wasTriggerHeld[hand] = triggerHeld[hand];
    }
 
@@ -2567,11 +2587,16 @@ void HologramRoom::Sample()
 
 void HologramRoom::Update()
 {
-   // Handle point-and-trigger activation requested from the render thread
+   // Handle point-and-trigger activation/deactivation requested from the render thread
    if (const int pendingActivate = s_pendingActivateIndex.exchange(-1); pendingActivate >= 0)
    {
       if (m_state == State::Idle && (!m_player->m_liveUI || !m_player->m_liveUI->IsOpened()))
          SwitchTo(static_cast<size_t>(pendingActivate));
+   }
+   else if (s_pendingDeactivate.exchange(false))
+   {
+      if (m_state == State::Idle && (!m_player->m_liveUI || !m_player->m_liveUI->IsOpened()))
+         DeactivateActiveTable();
    }
 
    // Auto-save persistent room when dirty, throttled to avoid disk spam during continuous drags

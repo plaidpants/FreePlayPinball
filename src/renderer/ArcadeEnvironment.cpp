@@ -1018,7 +1018,7 @@ void ArcadeEnvironment::RenderSelectionAndControllers(Renderer* const renderer, 
                if (moveMode)
                {
                   addCallout(btnTopPos, { right.x * 0.045f + up.x * 0.068f, right.y * 0.045f + up.y * 0.068f, right.z * 0.045f + up.z * 0.068f }, "Y: DONE", true);
-                  addCallout(gripPos,   { right.x * 0.072f - up.x * 0.025f, right.y * 0.072f - up.y * 0.025f, right.z * 0.072f - up.z * 0.025f }, "GRIP: 2-HAND SCALE", false);
+                  addCallout(gripPos,   { right.x * 0.072f - up.x * 0.025f, right.y * 0.072f - up.y * 0.025f, right.z * 0.072f - up.z * 0.025f }, "GRIP: MOVE/SCALE", true);
                   if (isArcade)
                      addCallout(stickPos, { -right.x * 0.075f + up.x * 0.048f, -right.y * 0.075f + up.y * 0.048f, -right.z * 0.075f + up.z * 0.048f }, "STICK: CARRY", true);
                }
@@ -1035,7 +1035,7 @@ void ArcadeEnvironment::RenderSelectionAndControllers(Renderer* const renderer, 
             {
                if (moveMode)
                {
-                  addCallout(gripPos,  { -right.x * 0.075f - up.x * 0.025f, -right.y * 0.075f - up.y * 0.025f, -right.z * 0.075f - up.z * 0.025f }, "GRIP: MOVE", true);
+                  addCallout(gripPos,  { -right.x * 0.075f - up.x * 0.025f, -right.y * 0.075f - up.y * 0.025f, -right.z * 0.075f - up.z * 0.025f }, "GRIP: MOVE/SCALE", true);
                   addCallout(stickPos, { right.x * 0.078f + up.x * 0.052f, right.y * 0.078f + up.y * 0.052f, right.z * 0.078f + up.z * 0.052f },
                      isArcade ? "STICK: TURN/TILT" : "STICK: ROTATE/TILT", false);
                }

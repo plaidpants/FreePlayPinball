@@ -2657,9 +2657,10 @@ void Renderer::SetupTonemapping(RenderTarget* renderedRT, RenderTarget* tonemapR
    if (pin)
       // FIXME ensure that we always honor the linear RGB. Here it can be defeated if texture is used for something else (which is very unlikely)
       m_renderDevice->m_FBShader->SetTexture(ShaderUniform::tex_color_lut, pin, true, SamplerFilter::SF_BILINEAR, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP);
+   const RenderTarget* const outBB = m_renderDevice->GetOutputBackBuffer();
    m_renderDevice->m_FBShader->SetVector(ShaderUniform::bloom_dither_colorgrade,
       IsBloomEnabled() ? 1.f : 0.f, // Bloom
-      (!isHdr2020 && (m_renderDevice->GetOutputBackBuffer()->GetColorFormat() != colorFormat::RGBA10)) ? 1.f : 0.f, // Dither
+      (!isHdr2020 && (!outBB || outBB->GetColorFormat() != colorFormat::RGBA10)) ? 1.f : 0.f, // Dither
       (pin != nullptr) ? 1.f : 0.f, /* LUT colorgrade */
       m_maxLight < 0.995f ? 2.f * powf(m_maxLight, 2.2f) : 0.f); // Maximum light: tonemappers get close to white for a light of 2
    if (IsBloomEnabled())
@@ -3404,6 +3405,9 @@ void Renderer::RenderFrame()
    }
    #endif
    #endif
+
+   if (m_renderDevice->GetOutputBackBuffer() == nullptr)
+      return;
 
    // Perform color grade LUT / dither / tonemapping, also applying bloom and AO
    RenderTarget* const tonemapRT
