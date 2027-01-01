@@ -82,7 +82,7 @@ public:
    };
    void RenderSelectionAndControllers(Renderer* renderer, bool hasSelection, const Vertex3Ds& selCenter, float selRadius,
       bool moveMode, const HandMarker hands[2], bool showHands, float floorHeightCm,
-      const ControllerContext& ctx = {}, std::vector<HoverBillboard>* outControllerLabels = nullptr);
+      const ControllerContext& ctx, std::vector<HoverBillboard>* outControllerLabels = nullptr);
    void RenderHoverBillboards(Renderer* renderer, const Vertex3Ds& headPos, const std::vector<HoverBillboard>& billboards);
 
 private:
