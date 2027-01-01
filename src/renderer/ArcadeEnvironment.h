@@ -5,6 +5,8 @@
 #include "math/matrix.h"
 
 #include <memory>
+#include <string>
+#include <vector>
 
 class BaseTexture;
 class MeshBuffer;
@@ -40,7 +42,13 @@ public:
    void Release();
 
    // Optional teleport arc + landing ring + orientation arrow preview (in tracking/world space, meters)
-   void RenderTeleportArc(Renderer* renderer, const Vertex3Ds& origin, const Vertex3Ds& target, float facingYawRad, bool valid, float floorHeightCm);
+   struct PlaySpot
+   {
+      float x = 0.f;
+      float z = 0.f;
+      float facingYawRad = 0.f;
+   };
+   void RenderTeleportArc(Renderer* renderer, const Vertex3Ds& origin, const Vertex3Ds& target, float facingYawRad, bool valid, float floorHeightCm, const std::vector<PlaySpot>& playSpots);
 
    // Bright floor selection ring around pointed/selected hologram + compact 3D controller models (hidden when playing)
    struct HandMarker
@@ -51,6 +59,19 @@ public:
    };
    void RenderSelectionAndControllers(Renderer* renderer, bool hasSelection, const Vertex3Ds& selCenter, float selRadius,
       bool moveMode, const HandMarker hands[2], bool showHands, float floorHeightCm);
+
+   // Hovering head-facing 3D instruction billboards over active / selected tables (hidden in Play Mode)
+   struct HoverBillboard
+   {
+      Vertex3Ds position { 0.f, 0.f, 0.f }; // World/tracking meters (center of card)
+      float width = 0.88f;
+      float height = 0.25f;
+      std::string title;
+      std::string line1;
+      std::string line2;
+      bool cyanBorder = false;
+   };
+   void RenderHoverBillboards(Renderer* renderer, const Vertex3Ds& headPos, const std::vector<HoverBillboard>& billboards);
 
 private:
    void EnsureResources(Renderer* renderer);
@@ -68,5 +89,12 @@ private:
    std::shared_ptr<MeshBuffer> m_posterMesh;
    std::shared_ptr<MeshBuffer> m_teleportMesh;
    std::shared_ptr<MeshBuffer> m_pointerMesh;
+   struct BillboardSlot
+   {
+      std::string key;
+      std::shared_ptr<BaseTexture> tex;
+      std::shared_ptr<MeshBuffer> mesh;
+   };
+   BillboardSlot m_billboardSlots[2];
    void* m_builtForDevice = nullptr;
 };

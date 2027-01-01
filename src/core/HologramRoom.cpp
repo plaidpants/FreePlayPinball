@@ -1172,16 +1172,53 @@ void HologramRoom::Render(Renderer* const renderer)
    if (isArcade)
    {
       s_arcadeEnv.Render(renderer, floorHeight);
+      const Vertex3Ds headPos = m_player->m_vrDevice->GetWorldHeadPosition();
+      viewerSubRoom = ArcadeEnvironment::GetSubRoomAt(headPos.x, headPos.z);
       Vertex3Ds tpOrigin, tpTarget;
       float tpFacingYaw = 0.f;
       bool tpValid = false;
       if (!inPlayZone && m_player->m_vrDevice->GetTeleportArc(tpOrigin, tpTarget, tpFacingYaw, tpValid))
       {
          teleportActive = true;
-         s_arcadeEnv.RenderTeleportArc(renderer, tpOrigin, tpTarget, tpFacingYaw, tpValid, floorHeight);
+         std::vector<ArcadeEnvironment::PlaySpot> playSpots;
+         auto addSpot = [&](const float plX, const float plY, const float yawDeg, const float scale, const float maxZ)
+         {
+            const float sc = max(scale, 0.1f);
+            const float yaw = ANGTORAD(yawDeg), c = cosf(yaw), s = sinf(yaw);
+            const float distFront = maxZ * sc + 0.30f;
+            const float sx = s * distFront - 0.01f * plX;
+            const float sz = c * distFront - 0.01f * plY;
+            if (ArcadeEnvironment::IsWalkable(sx, sz))
+               playSpots.push_back({ sx, sz, yaw });
+         };
+         for (const Instance& inst : s_instances)
+         {
+            if (inst.switchingOut || !inst.model || !inst.model->hologram)
+               continue;
+            if (!ArcadeEnvironment::IsSubRoomVisible(viewerSubRoom, inst.subRoom))
+               continue;
+            addSpot(inst.placement.x, inst.placement.y, inst.placement.yaw, inst.placement.scale, inst.model->hologram->m_max[2]);
+         }
+         if (!m_player->IsRoomMode() && m_player->m_ptable)
+         {
+            const PinTable* const tbl = m_player->m_ptable;
+            const Matrix3D toTracking = m_player->m_vrDevice->GetSpaceToTracking(PartGroupData::SpaceReference::SR_PLAYFIELD);
+            const float centerX = 0.5f * (tbl->m_left + tbl->m_right), centerY = 0.5f * (tbl->m_top + tbl->m_bottom);
+            const Vertex3Ds center = toTracking.MultiplyVectorNoPerspective({ centerX, centerY, 0.f });
+            const Vertex3Ds right = toTracking.MultiplyVectorNoPerspective({ centerX + 1000.f, centerY, 0.f }) - center;
+            const float plX = -100.f * center.x * VPUToMeters;
+            const float plY = -100.f * center.z * VPUToMeters;
+            const float yawDeg = RADTOANG(atan2f(-right.z, right.x));
+            const float scale = m_player->m_vrDevice->GetTableScale();
+            const int activeSubRoom = ArcadeEnvironment::GetSubRoomAt(-0.01f * plX, -0.01f * plY);
+            if (ArcadeEnvironment::IsSubRoomVisible(viewerSubRoom, activeSubRoom))
+            {
+               const float halfL = 0.5f * (tbl->m_bottom - tbl->m_top) * VPUToMeters + 0.08f;
+               addSpot(plX, plY, yawDeg, scale, halfL);
+            }
+         }
+         s_arcadeEnv.RenderTeleportArc(renderer, tpOrigin, tpTarget, tpFacingYaw, tpValid, floorHeight, playSpots);
       }
-      const Vertex3Ds headPos = m_player->m_vrDevice->GetWorldHeadPosition();
-      viewerSubRoom = ArcadeEnvironment::GetSubRoomAt(headPos.x, headPos.z);
    }
 
    // Render gold floor selection halo + compact 3D controller models ONLY when not playing
@@ -1191,6 +1228,7 @@ void HologramRoom::Render(Renderer* const renderer)
       bool hasSelection = false;
       Vertex3Ds selCenter { 0.f, 0.f, 0.f };
       float selRadius = 0.55f;
+      const Instance* visibleSelInst = nullptr;
       if (!teleportActive)
       {
          const Instance* selInst = nullptr;
@@ -1204,6 +1242,7 @@ void HologramRoom::Render(Renderer* const renderer)
             selInst = &s_instances[s_selectedIndex];
          if (selInst && (!isArcade || ArcadeEnvironment::IsSubRoomVisible(viewerSubRoom, selInst->subRoom)))
          {
+            visibleSelInst = selInst;
             hasSelection = true;
             selCenter = { -0.01f * selInst->placement.x, 0.f, -0.01f * selInst->placement.y };
             selRadius = max(0.35f, 0.62f * selInst->placement.scale);
@@ -1222,6 +1261,77 @@ void HologramRoom::Render(Renderer* const renderer)
       handMarkers[1].orientation[2] = rightPose.orientation.z; handMarkers[1].orientation[3] = rightPose.orientation.w;
       const bool moveMode = m_player->m_vrDevice->IsViewAdjustMode();
       s_arcadeEnv.RenderSelectionAndControllers(renderer, hasSelection, selCenter, selRadius, moveMode, handMarkers, true, floorHeight);
+
+      // Hovering head-facing 3D instruction billboards over active machine & selected hologram
+      std::vector<ArcadeEnvironment::HoverBillboard> billboards;
+      const float floorY = 0.01f * floorHeight;
+      const Vertex3Ds headPos = m_player->m_vrDevice->GetWorldHeadPosition();
+      if (!m_player->IsRoomMode() && m_player->m_ptable)
+      {
+         const PinTable* const tbl = m_player->m_ptable;
+         const Matrix3D toTracking = m_player->m_vrDevice->GetSpaceToTracking(PartGroupData::SpaceReference::SR_PLAYFIELD);
+         const float centerX = 0.5f * (tbl->m_left + tbl->m_right), centerY = 0.5f * (tbl->m_top + tbl->m_bottom);
+         const Vertex3Ds center = toTracking.MultiplyVectorNoPerspective({ centerX, centerY, 0.f });
+         const float wx = center.x * VPUToMeters;
+         const float wz = center.z * VPUToMeters;
+         const int activeSubRoom = ArcadeEnvironment::GetSubRoomAt(wx, wz);
+         if (!isArcade || ArcadeEnvironment::IsSubRoomVisible(viewerSubRoom, activeSubRoom))
+         {
+            const float sc = max(m_player->m_vrDevice->GetTableScale(), 0.25f);
+            ArcadeEnvironment::HoverBillboard bb;
+            bb.position = { wx, floorY + max(1.25f, 2.08f * sc), wz };
+            bb.width = clamp(0.92f * sc, 0.56f, 0.98f);
+            bb.height = bb.width * 0.25f;
+            bb.cyanBorder = true;
+            if (moveMode)
+            {
+               bb.title = "ACTIVE TABLE - MOVE MODE";
+               bb.line1 = "RIGHT GRIP: MOVE  |  BOTH GRIPS: SCALE";
+               bb.line2 = isArcade ? "L-STICK: CARRY  |  R-STICK: ROTATE  |  Y: DONE" : "PRESS Y: DONE";
+            }
+            else
+            {
+               bb.title = "ACTIVE TABLE";
+               bb.line1 = isArcade ? "PRESS X: ENTER PLAY MODE" : "READY TO PLAY";
+               bb.line2 = isArcade ? "PRESS Y: MOVE TABLE  |  L/R STICK: WALK/TELEPORT" : "PRESS Y: MOVE TABLE";
+            }
+            billboards.push_back(std::move(bb));
+         }
+      }
+      if (visibleSelInst && visibleSelInst->model && visibleSelInst->model->hologram)
+      {
+         const Hologram& holo = *visibleSelInst->model->hologram;
+         const float sc = max(visibleSelInst->placement.scale, 0.25f);
+         std::string shortName = holo.m_name;
+         if (const size_t paren = shortName.find('('); paren != std::string::npos && paren > 2)
+            shortName = shortName.substr(0, paren);
+         while (!shortName.empty() && shortName.back() == ' ')
+            shortName.pop_back();
+         if (shortName.size() > 26)
+            shortName = shortName.substr(0, 26);
+
+         ArcadeEnvironment::HoverBillboard bb;
+         const float baseY = 0.01f * visibleSelInst->placement.height;
+         bb.position = { selCenter.x, baseY + max(1.25f, (holo.m_max[1] + 0.28f) * sc), selCenter.z };
+         bb.width = clamp(0.92f * sc, 0.56f, 0.98f);
+         bb.height = bb.width * 0.25f;
+         bb.cyanBorder = moveMode;
+         if (moveMode)
+         {
+            bb.title = shortName + " - MOVE";
+            bb.line1 = "RIGHT GRIP: MOVE  |  BOTH GRIPS: SCALE";
+            bb.line2 = isArcade ? "L-STICK: CARRY  |  R-STICK: ROTATE  |  Y: DONE" : "PRESS Y: DONE";
+         }
+         else
+         {
+            bb.title = shortName;
+            bb.line1 = "RIGHT TRIGGER: ACTIVATE TABLE";
+            bb.line2 = "PRESS Y: REPOSITION TABLE";
+         }
+         billboards.push_back(std::move(bb));
+      }
+      if (!billboards.empty())
+         s_arcadeEnv.RenderHoverBillboards(renderer, headPos, billboards);
    }
 
    if (s_instances.empty())
@@ -1412,8 +1522,22 @@ void HologramRoom::Render(Renderer* const renderer)
    renderer->SetSpaceReference(PartGroupData::SpaceReference::SR_PLAYFIELD, true);
 }
 
-bool HologramRoom::IsInsideAnyMachine(const float x, const float z, const float margin)
+bool HologramRoom::IsInsideAnyMachine(const float x, const float z, const ActiveTableBox* const activeTable, const float sideMargin, const float frontMargin)
 {
+   auto checkBox = [&](const float plX, const float plY, const float yawDeg, const float scale, const float bMinX, const float bMaxX, const float bMinZ, const float bMaxZ) -> bool
+   {
+      const float sc = max(scale, 0.1f);
+      const float yaw = ANGTORAD(yawDeg), c = cosf(yaw), s = sinf(yaw);
+      const float dx = x + 0.01f * plX, dz = z + 0.01f * plY;
+      const float lx = (c * dx - s * dz) / sc;
+      const float lz = (s * dx + c * dz) / sc;
+      const float ms = sideMargin / sc;
+      const float mf = frontMargin / sc;
+      return lx >= bMinX - ms && lx <= bMaxX + ms && lz >= bMinZ - ms && lz <= bMaxZ + mf;
+   };
+   if (activeTable && activeTable->valid
+      && checkBox(activeTable->x, activeTable->y, activeTable->yaw, activeTable->scale, activeTable->minX, activeTable->maxX, activeTable->minZ, activeTable->maxZ))
+      return true;
    const std::lock_guard lock(s_mutex);
    for (const Instance& instance : s_instances)
    {
@@ -1421,38 +1545,29 @@ bool HologramRoom::IsInsideAnyMachine(const float x, const float z, const float 
          continue;
       const VRTableGrab::Placement& pl = instance.placement;
       const Hologram& h = *instance.model->hologram;
-      const float yaw = ANGTORAD(pl.yaw), c = cosf(yaw), s = sinf(yaw);
-      const float dx = x + 0.01f * pl.x, dz = z + 0.01f * pl.y;
-      const float lx = (c * dx - s * dz) / max(pl.scale, 0.1f);
-      const float lz = (s * dx + c * dz) / max(pl.scale, 0.1f);
-      const float m = margin / max(pl.scale, 0.1f);
-      if (lx >= h.m_min[0] - m && lx <= h.m_max[0] + m && lz >= h.m_min[2] - m && lz <= h.m_max[2] + m)
+      if (checkBox(pl.x, pl.y, pl.yaw, pl.scale, h.m_min[0], h.m_max[0], h.m_min[2], h.m_max[2]))
          return true;
    }
    return false;
 }
 
-void HologramRoom::ResolveMachineCollision(const float fromX, const float fromZ, float& toX, float& toZ, const float margin)
+void HologramRoom::ResolveMachineCollision(const float fromX, const float fromZ, float& toX, float& toZ, const ActiveTableBox* const activeTable, const float sideMargin, const float frontMargin)
 {
-   const std::lock_guard lock(s_mutex);
-   for (const Instance& instance : s_instances)
+   auto resolveBox = [&](const float plX, const float plY, const float yawDeg, const float scale, const float bMinX, const float bMaxX, const float bMinZ, const float bMaxZ)
    {
-      if (instance.switchingOut || !instance.model || !instance.model->hologram)
-         continue;
-      const VRTableGrab::Placement& pl = instance.placement;
-      const Hologram& h = *instance.model->hologram;
-      const float scale = max(pl.scale, 0.1f);
-      const float yaw = ANGTORAD(pl.yaw), c = cosf(yaw), s = sinf(yaw);
-      const float m = margin / scale;
-      const float minX = h.m_min[0] - m, maxX = h.m_max[0] + m;
-      const float minZ = h.m_min[2] - m, maxZ = h.m_max[2] + m;
+      const float sc = max(scale, 0.1f);
+      const float yaw = ANGTORAD(yawDeg), c = cosf(yaw), s = sinf(yaw);
+      const float ms = sideMargin / sc;
+      const float mf = frontMargin / sc;
+      const float minX = bMinX - ms, maxX = bMaxX + ms;
+      const float minZ = bMinZ - ms, maxZ = bMaxZ + mf;
 
       // Transform target into machine's local XZ
-      const float dx = toX + 0.01f * pl.x, dz = toZ + 0.01f * pl.y;
-      float lx = (c * dx - s * dz) / scale;
-      float lz = (s * dx + c * dz) / scale;
+      const float dx = toX + 0.01f * plX, dz = toZ + 0.01f * plY;
+      float lx = (c * dx - s * dz) / sc;
+      float lz = (s * dx + c * dz) / sc;
       if (lx <= minX || lx >= maxX || lz <= minZ || lz >= maxZ)
-         continue;
+         return;
 
       // Push out along the shallowest penetration axis so player smoothly slides around the cabinet
       const float penLeft = lx - minX;
@@ -1470,11 +1585,66 @@ void HologramRoom::ResolveMachineCollision(const float fromX, const float fromZ,
          lz = maxZ;
 
       // Transform back to world XZ
-      const float wx = (c * lx + s * lz) * scale - 0.01f * pl.x;
-      const float wz = (-s * lx + c * lz) * scale - 0.01f * pl.y;
-      toX = wx;
-      toZ = wz;
+      toX = (c * lx + s * lz) * sc - 0.01f * plX;
+      toZ = (-s * lx + c * lz) * sc - 0.01f * plY;
+   };
+   if (activeTable && activeTable->valid)
+      resolveBox(activeTable->x, activeTable->y, activeTable->yaw, activeTable->scale, activeTable->minX, activeTable->maxX, activeTable->minZ, activeTable->maxZ);
+   const std::lock_guard lock(s_mutex);
+   for (const Instance& instance : s_instances)
+   {
+      if (instance.switchingOut || !instance.model || !instance.model->hologram)
+         continue;
+      const VRTableGrab::Placement& pl = instance.placement;
+      const Hologram& h = *instance.model->hologram;
+      resolveBox(pl.x, pl.y, pl.yaw, pl.scale, h.m_min[0], h.m_max[0], h.m_min[2], h.m_max[2]);
    }
+}
+
+bool HologramRoom::FindTeleportSnapSpot(const float aimX, const float aimZ, const ActiveTableBox* const activeTable, float& outX, float& outZ, float& outFacingYawRad, const float snapRadius)
+{
+   float bestScore = snapRadius;
+   bool found = false;
+   auto testMachine = [&](const float plX, const float plY, const float yawDeg, const float scale, const float bMinX, const float bMaxX, const float bMinZ, const float bMaxZ)
+   {
+      const float sc = max(scale, 0.1f);
+      const float yaw = ANGTORAD(yawDeg), c = cosf(yaw), s = sinf(yaw);
+      const float distFront = bMaxZ * sc + 0.30f; // Ideal playing distance right in front of the lockdown bar
+      const float spotX = s * distFront - 0.01f * plX;
+      const float spotZ = c * distFront - 0.01f * plY;
+      if (!ArcadeEnvironment::IsWalkable(spotX, spotZ))
+         return;
+
+      // Distance from teleport aim point to this Play Spot
+      float score = hypotf(aimX - spotX, aimZ - spotZ);
+      // Also snap cleanly if the user points directly at the machine's cabinet footprint
+      const float dx = aimX + 0.01f * plX, dz = aimZ + 0.01f * plY;
+      const float lx = (c * dx - s * dz) / sc;
+      const float lz = (s * dx + c * dz) / sc;
+      if (lx >= bMinX - 0.15f && lx <= bMaxX + 0.15f && lz >= bMinZ - 0.15f && lz <= bMaxZ + 0.25f)
+         score = min(score, 0.35f);
+
+      if (score < bestScore)
+      {
+         bestScore = score;
+         outX = spotX;
+         outZ = spotZ;
+         outFacingYawRad = yaw;
+         found = true;
+      }
+   };
+   if (activeTable && activeTable->valid)
+      testMachine(activeTable->x, activeTable->y, activeTable->yaw, activeTable->scale, activeTable->minX, activeTable->maxX, activeTable->minZ, activeTable->maxZ);
+   const std::lock_guard lock(s_mutex);
+   for (const Instance& instance : s_instances)
+   {
+      if (instance.switchingOut || !instance.model || !instance.model->hologram)
+         continue;
+      const VRTableGrab::Placement& pl = instance.placement;
+      const Hologram& h = *instance.model->hologram;
+      testMachine(pl.x, pl.y, pl.yaw, pl.scale, h.m_min[0], h.m_max[0], h.m_min[2], h.m_max[2]);
+   }
+   return found;
 }
 
 void HologramRoom::AddHeldYawOffset(const float deltaYawDeg)

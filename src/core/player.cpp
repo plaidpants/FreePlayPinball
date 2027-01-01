@@ -3730,6 +3730,29 @@ bool Player::IsVRRoomPart(const IEditable *editable)
             m_vrRoomParts.insert(part);
             continue;
          }
+         // Explicitly room-named VR room parts (walls, floors, ceilings, docks, water, posters, clocks, props) — never matching cabinet/backbox/topper parts
+         {
+            const string lname = lowerCase(part->GetName());
+            static constexpr std::array<std::string_view, 36> roomTokens = {
+               "vr_room", "vrroom", "vr_wall", "vrwall", "vr_floor", "vrfloor", "vr_roof", "vrroof",
+               "vr_ceiling", "vrceiling", "vr_carpet", "vr_rug", "vr_poster", "vr_sky", "vr_dome", "vr_sphere",
+               "vr_env", "vr_clock", "vr_window", "vr_door", "vr_water", "vr_dock", "vr_boat", "vr_tree",
+               "vr_bench", "vr_chair", "vr_couch", "vr_stool", "vr_lamp", "vr_shelf", "vr_plant", "vr_mat",
+               "vr_sign", "vr_neon", "vr_decor", "vr_prop"
+            };
+            bool isNamedRoomPart = false;
+            for (const std::string_view tok : roomTokens)
+               if (lname.find(tok) != string::npos)
+               {
+                  isNamedRoomPart = true;
+                  break;
+               }
+            if (isNamedRoomPart)
+            {
+               m_vrRoomParts.insert(part);
+               continue;
+            }
+         }
          // Hands of the clock which many tables have on a wall of their room: they are over the machine
          if (part->GetItemType() == ItemTypeEnum::eItemPrimitive && lowerCase(static_cast<const Primitive *>(part)->m_d.m_szImage).starts_with("vr_clock"))
          {
@@ -3759,15 +3782,27 @@ bool Player::IsVRRoomPart(const IEditable *editable)
          if (bounds.empty())
             continue;
          {
-            // Beside the machine: most of the part is further than the sides of the cabinet, or of the backbox which is wider
-            float lowX = FLT_MAX, highX = -FLT_MAX, highY = -FLT_MAX;
+            // Beside the machine, oversized room geometry (floors/walls/water/domes), behind the backbox, or below the floor
+            float lowX = FLT_MAX, highX = -FLT_MAX, lowY = FLT_MAX, highY = -FLT_MAX, highZ = -FLT_MAX;
             for (const Vertex3Ds &v : bounds)
             {
                lowX = min(lowX, v.x);
                highX = max(highX, v.x);
+               lowY = min(lowY, v.y);
                highY = max(highY, v.y);
+               highZ = max(highZ, v.z);
             }
-            const float margin = (highY < m_ptable->m_top + 0.05f * (m_ptable->m_bottom - m_ptable->m_top) ? 0.32f : 0.16f) * width;
+            const float tableLen = max(m_ptable->m_bottom - m_ptable->m_top, 1.f);
+            if ((highX - lowX) > 2.2f * width || (highY - lowY) > 2.0f * tableLen
+               || highY < m_ptable->m_top - 0.55f * width
+               || highZ < -m_ptable->m_groundToLockbarHeight - 50.f)
+            {
+               m_vrRoomParts.insert(part);
+               if (nSigns++ < 12)
+                  signs += (signs.empty() ? "" : ", ") + part->GetName();
+               continue;
+            }
+            const float margin = (highY < m_ptable->m_top + 0.05f * tableLen ? 0.32f : 0.16f) * width;
             const float size = max(highX - lowX, 0.1f);
             const float beside = max(highX - max(lowX, m_ptable->m_right + margin), min(highX, m_ptable->m_left - margin) - lowX);
             if (beside > 0.7f * size)

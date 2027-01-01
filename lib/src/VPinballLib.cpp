@@ -81,7 +81,11 @@ VPinballLib::~VPinballLib()
 int VPinballLib::AppInit(int argc, char** argv)
 {
    if (g_isAndroid)
+   {
       SDL_SetHint(SDL_HINT_ANDROID_ALLOW_RECREATE_ACTIVITY, "1");
+      // Prefer OpenSL ES over AAudio on Quest/Android 14 to avoid AAudio Binder RefBase crash on sleep/resume
+      SDL_SetHint(SDL_HINT_AUDIO_DRIVER, "openslES,aaudio");
+   }
 
    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS))
       return 0;

@@ -228,6 +228,12 @@ void ArcadeEnvironment::Release()
    m_posterMesh = nullptr;
    m_teleportMesh = nullptr;
    m_pointerMesh = nullptr;
+   for (BillboardSlot& slot : m_billboardSlots)
+   {
+      slot.key.clear();
+      slot.tex = nullptr;
+      slot.mesh = nullptr;
+   }
    m_builtForDevice = nullptr;
 }
 
@@ -676,7 +682,8 @@ void ArcadeEnvironment::Render(Renderer* const renderer, const float floorHeight
    }
 }
 
-void ArcadeEnvironment::RenderTeleportArc(Renderer* const renderer, const Vertex3Ds& origin, const Vertex3Ds& target, const float facingYawRad, const bool valid, const float floorHeightCm)
+void ArcadeEnvironment::RenderTeleportArc(Renderer* const renderer, const Vertex3Ds& origin, const Vertex3Ds& target, const float facingYawRad, const bool valid, const float floorHeightCm,
+   const std::vector<PlaySpot>& playSpots)
 {
    EnsureResources(renderer);
    RenderDevice* const rd = renderer->m_renderDevice;
@@ -686,6 +693,35 @@ void ArcadeEnvironment::RenderTeleportArc(Renderer* const renderer, const Vertex
    const float floorY = 0.01f * floorHeightCm + 0.025f;
    const float bandU = valid ? 0.125f : 0.375f; // Cyan when valid, magenta when invalid
    const float arrowU = valid ? 0.625f : 0.375f; // Bright gold orientation arrow when valid
+
+   // Render subtle Play Spot floor pads in front of each visible pinball table
+   for (const PlaySpot& spot : playSpots)
+   {
+      const float padY = floorY - 0.004f;
+      constexpr int padSegs = 20;
+      constexpr float pIn = 0.21f, pOut = 0.26f;
+      for (int i = 0; i < padSegs; i++)
+      {
+         const float a0 = static_cast<float>(i) / padSegs * (2.f * 3.14159265f);
+         const float a1 = static_cast<float>(i + 1) / padSegs * (2.f * 3.14159265f);
+         const float c0 = cosf(a0), s0 = sinf(a0), c1 = cosf(a1), s1 = sinf(a1);
+         mb.AddQuad(
+            { spot.x + c0 * pIn, padY, spot.z + s0 * pIn },
+            { spot.x + c0 * pOut, padY, spot.z + s0 * pOut },
+            { spot.x + c1 * pOut, padY, spot.z + s1 * pOut },
+            { spot.x + c1 * pIn, padY, spot.z + s1 * pIn },
+            { 0.f, 1.f, 0.f }, 0.125f, 0.25f, 0.125f, 0.75f);
+      }
+      // Small forward chevron inside the pad pointing toward the table
+      const float sfx = -sinf(spot.facingYawRad), sfz = -cosf(spot.facingYawRad);
+      const float srx = -sfz, srz = sfx;
+      mb.AddQuad(
+         { spot.x + sfx * 0.02f - srx * 0.10f, padY + 0.002f, spot.z + sfz * 0.02f - srz * 0.10f },
+         { spot.x + sfx * 0.02f + srx * 0.10f, padY + 0.002f, spot.z + sfz * 0.02f + srz * 0.10f },
+         { spot.x + sfx * 0.18f, padY + 0.002f, spot.z + sfz * 0.18f },
+         { spot.x + sfx * 0.18f, padY + 0.002f, spot.z + sfz * 0.18f },
+         { 0.f, 1.f, 0.f }, 0.625f, 0.25f, 0.625f, 0.75f);
+   }
 
    // Parabolic ribbon arc from controller origin to target point
    constexpr int segments = 16;
@@ -857,6 +893,228 @@ void ArcadeEnvironment::RenderSelectionAndControllers(Renderer* const renderer, 
    shader->SetTexture(ShaderUniform::tex_base_color, m_neonTex.get(), false, SamplerFilter::SF_BILINEAR, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP);
    static constexpr Vertex3Ds zero { 0.f, 0.f, 0.f };
    rd->DrawMesh(shader, false, zero, -5000.f, m_pointerMesh, RenderDevice::TRIANGLELIST, 0, m_pointerMesh->m_ib->m_count);
+}
+
+namespace
+{
+// Compact 5x7 uppercase/digit/symbol bitmap font (7 rows, MSB bit 4 = leftmost pixel)
+const uint8_t* GetGlyph5x7(char c)
+{
+   if (c >= 'a' && c <= 'z')
+      c = static_cast<char>(c - 'a' + 'A');
+   static constexpr uint8_t kSpace[7]  = { 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
+   static constexpr uint8_t kColon[7]  = { 0x00, 0x04, 0x04, 0x00, 0x04, 0x04, 0x00 };
+   static constexpr uint8_t kDash[7]   = { 0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00 };
+   static constexpr uint8_t kPipe[7]   = { 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04 };
+   static constexpr uint8_t kSlash[7]  = { 0x01, 0x02, 0x02, 0x04, 0x08, 0x08, 0x10 };
+   static constexpr uint8_t kDot[7]    = { 0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C };
+   static constexpr uint8_t kComma[7]  = { 0x00, 0x00, 0x00, 0x00, 0x04, 0x04, 0x08 };
+   static constexpr uint8_t kLParen[7] = { 0x02, 0x04, 0x08, 0x08, 0x08, 0x04, 0x02 };
+   static constexpr uint8_t kRParen[7] = { 0x08, 0x04, 0x02, 0x02, 0x02, 0x04, 0x08 };
+   static constexpr uint8_t kPlus[7]   = { 0x00, 0x04, 0x04, 0x1F, 0x04, 0x04, 0x00 };
+   static constexpr uint8_t kApos[7]   = { 0x04, 0x04, 0x08, 0x00, 0x00, 0x00, 0x00 };
+   static constexpr uint8_t kExcl[7]   = { 0x04, 0x04, 0x04, 0x04, 0x04, 0x00, 0x04 };
+   static constexpr uint8_t kDigits[10][7] = {
+      { 0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E }, // 0
+      { 0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E }, // 1
+      { 0x0E, 0x11, 0x01, 0x06, 0x08, 0x10, 0x1F }, // 2
+      { 0x1E, 0x01, 0x01, 0x0E, 0x01, 0x01, 0x1E }, // 3
+      { 0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02 }, // 4
+      { 0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E }, // 5
+      { 0x0E, 0x10, 0x1E, 0x11, 0x11, 0x11, 0x0E }, // 6
+      { 0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08 }, // 7
+      { 0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E }, // 8
+      { 0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C }, // 9
+   };
+   static constexpr uint8_t kLetters[26][7] = {
+      { 0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11 }, // A
+      { 0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E }, // B
+      { 0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E }, // C
+      { 0x1C, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1C }, // D
+      { 0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F }, // E
+      { 0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10 }, // F
+      { 0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F }, // G
+      { 0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11 }, // H
+      { 0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E }, // I
+      { 0x07, 0x02, 0x02, 0x02, 0x12, 0x12, 0x0C }, // J
+      { 0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11 }, // K
+      { 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F }, // L
+      { 0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11 }, // M
+      { 0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11 }, // N
+      { 0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E }, // O
+      { 0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10 }, // P
+      { 0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D }, // Q
+      { 0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11 }, // R
+      { 0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E }, // S
+      { 0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04 }, // T
+      { 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E }, // U
+      { 0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04 }, // V
+      { 0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11 }, // W
+      { 0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11 }, // X
+      { 0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04 }, // Y
+      { 0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F }, // Z
+   };
+   if (c >= 'A' && c <= 'Z') return kLetters[c - 'A'];
+   if (c >= '0' && c <= '9') return kDigits[c - '0'];
+   switch (c)
+   {
+   case ':': return kColon;
+   case '-': return kDash;
+   case '|': return kPipe;
+   case '/': return kSlash;
+   case '.': return kDot;
+   case ',': return kComma;
+   case '(': return kLParen;
+   case ')': return kRParen;
+   case '+': return kPlus;
+   case '\'': return kApos;
+   case '!': return kExcl;
+   default: return kSpace;
+   }
+}
+
+void DrawCenteredText(std::vector<uint32_t>& px, const int W, const int H, const std::string& text, const int yTop, const int scale, const uint32_t color)
+{
+   if (text.empty())
+      return;
+   const int charW = 5 * scale;
+   const int adv = 6 * scale;
+   const int totalW = static_cast<int>(text.size()) * adv - scale;
+   int x0 = (W - totalW) / 2;
+   const uint32_t shadow = PackRGBA(0, 0, 0, 220);
+   for (const char ch : text)
+   {
+      const uint8_t* const rows = GetGlyph5x7(ch);
+      for (int r = 0; r < 7; r++)
+      {
+         for (int c = 0; c < 5; c++)
+         {
+            if ((rows[r] & (1u << (4 - c))) == 0)
+               continue;
+            for (int sy = 0; sy < scale; sy++)
+            {
+               const int py = yTop + r * scale + sy;
+               for (int sx = 0; sx < scale; sx++)
+               {
+                  const int pxPos = x0 + c * scale + sx;
+                  if (pxPos + 2 >= 0 && pxPos + 2 < W && py + 2 >= 0 && py + 2 < H)
+                     px[(py + 2) * W + (pxPos + 2)] = shadow;
+                  if (pxPos >= 0 && pxPos < W && py >= 0 && py < H)
+                     px[py * W + pxPos] = color;
+               }
+            }
+         }
+      }
+      x0 += adv;
+      (void)charW;
+   }
+}
+} // namespace
+
+void ArcadeEnvironment::RenderHoverBillboards(Renderer* const renderer, const Vertex3Ds& headPos, const std::vector<HoverBillboard>& billboards)
+{
+   if (billboards.empty())
+      return;
+   RenderDevice* const rd = renderer->m_renderDevice;
+   Shader* const shader = rd->m_basicShader;
+
+   constexpr int W = 768, H = 192;
+   const size_t count = min(billboards.size(), std::size(m_billboardSlots));
+
+   renderer->SetTrackingReference();
+   renderer->UpdateBasicShaderMatrix(Matrix3D::MatrixScale(1.f / VPUToMeters));
+   rd->m_hologramLamps = nullptr;
+   rd->ResetRenderState();
+   rd->SetRenderState(RenderState::CULLMODE, RenderState::CULL_NONE);
+   rd->SetRenderState(RenderState::ZENABLE, RenderState::RS_TRUE);
+   rd->SetRenderState(RenderState::ZWRITEENABLE, RenderState::RS_FALSE);
+   rd->SetRenderState(RenderState::ALPHABLENDENABLE, RenderState::RS_TRUE);
+   rd->SetRenderState(RenderState::SRCBLEND, RenderState::SRC_ALPHA);
+   rd->SetRenderState(RenderState::DESTBLEND, RenderState::INVSRC_ALPHA);
+   shader->SetTechnique(ShaderTechnique::unshaded_with_texture);
+   shader->SetVector(ShaderUniform::staticColor_Alpha, 1.0f, 1.0f, 1.0f, 1.f);
+
+   for (size_t i = 0; i < count; i++)
+   {
+      const HoverBillboard& bb = billboards[i];
+      BillboardSlot& slot = m_billboardSlots[i];
+      const std::string key = bb.title + "|" + bb.line1 + "|" + bb.line2 + "|" + (bb.cyanBorder ? "C" : "G");
+      if (slot.key != key || !slot.tex)
+      {
+         slot.key = key;
+         std::vector<uint32_t> px(W * H, PackRGBA(0, 0, 0, 0));
+         const uint32_t bg = PackRGBA(10, 12, 24, 224);
+         const uint32_t border = bb.cyanBorder ? PackRGBA(40, 235, 255, 255) : PackRGBA(255, 205, 55, 255);
+         const uint32_t titleCol = bb.cyanBorder ? PackRGBA(80, 245, 255, 255) : PackRGBA(255, 215, 70, 255);
+         const uint32_t divider = bb.cyanBorder ? PackRGBA(30, 140, 170, 200) : PackRGBA(170, 130, 35, 200);
+         const uint32_t line1Col = PackRGBA(248, 250, 255, 255);
+         const uint32_t line2Col = PackRGBA(190, 215, 235, 255);
+         constexpr int cornerR = 20;
+         constexpr int borderW = 5;
+         for (int y = 0; y < H; y++)
+         {
+            for (int x = 0; x < W; x++)
+            {
+               const int cx = (x < cornerR) ? (cornerR - x) : (x >= W - cornerR ? (x - (W - cornerR - 1)) : 0);
+               const int cy = (y < cornerR) ? (cornerR - y) : (y >= H - cornerR ? (y - (H - cornerR - 1)) : 0);
+               const float dist = (cx > 0 && cy > 0) ? hypotf(static_cast<float>(cx), static_cast<float>(cy)) : 0.f;
+               if (dist > static_cast<float>(cornerR))
+                  continue;
+               const bool onEdge = (x < borderW || x >= W - borderW || y < borderW || y >= H - borderW || dist > static_cast<float>(cornerR - borderW));
+               px[y * W + x] = onEdge ? border : bg;
+            }
+         }
+         // Subtle divider under title
+         for (int y = 66; y < 69; y++)
+            for (int x = 36; x < W - 36; x++)
+               px[y * W + x] = divider;
+
+         // Fit text scale automatically if a line is long
+         auto fitScale = [](const std::string& s, const int maxScale)
+         {
+            if (s.empty()) return maxScale;
+            const int maxChars = static_cast<int>(s.size());
+            const int avail = W - 48;
+            int sc = maxScale;
+            while (sc > 2 && maxChars * 6 * sc > avail)
+               sc--;
+            return sc;
+         };
+         DrawCenteredText(px, W, H, bb.title, 22, fitScale(bb.title, 4), titleCol);
+         DrawCenteredText(px, W, H, bb.line1, bb.line2.empty() ? 108 : 88, fitScale(bb.line1, 3), line1Col);
+         if (!bb.line2.empty())
+            DrawCenteredText(px, W, H, bb.line2, 134, fitScale(bb.line2, 3), line2Col);
+
+         BaseTexture::Update(slot.tex, W, H, BaseTexture::SRGBA, px.data());
+         if (slot.tex)
+            slot.tex->SetIsOpaque(false);
+      }
+      if (!slot.tex)
+         continue;
+
+      // Upright cylindrical billboard facing the headset in XZ
+      float fx = headPos.x - bb.position.x;
+      float fz = headPos.z - bb.position.z;
+      const float flen = max(hypotf(fx, fz), 0.001f);
+      fx /= flen;
+      fz /= flen;
+      const float rx = fz, rz = -fx;
+      const float halfW = 0.5f * bb.width;
+      const float halfH = 0.5f * bb.height;
+      const Vertex3Ds tl { bb.position.x - rx * halfW, bb.position.y + halfH, bb.position.z - rz * halfW };
+      const Vertex3Ds tr { bb.position.x + rx * halfW, bb.position.y + halfH, bb.position.z + rz * halfW };
+      const Vertex3Ds br { bb.position.x + rx * halfW, bb.position.y - halfH, bb.position.z + rz * halfW };
+      const Vertex3Ds bl { bb.position.x - rx * halfW, bb.position.y - halfH, bb.position.z - rz * halfW };
+
+      MeshBuilder mb;
+      mb.AddQuad(tl, tr, br, bl, { fx, 0.f, fz }, 0.f, 0.f, 1.f, 1.f);
+      slot.mesh = mb.Build(rd, "Arcade.Billboard"s);
+      if (!slot.mesh)
+         continue;
+
+      shader->SetTexture(ShaderUniform::tex_base_color, slot.tex.get(), false, SamplerFilter::SF_BILINEAR, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP);
+      rd->DrawMesh(shader, true, bb.position, -2000.f, slot.mesh, RenderDevice::TRIANGLELIST, 0, slot.mesh->m_ib->m_count);
+   }
 }
 
 #endif

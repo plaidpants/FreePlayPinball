@@ -86,8 +86,21 @@ public:
    void SetKeepGpuResources(bool keep) { m_keepGpuResources = keep; }
    static void PlaceAllOnFloor(float floorHeight);
    static bool ConsumePendingTablePlacement(VRTableGrab::Placement& placement);
-   static bool IsInsideAnyMachine(float x, float z, float margin = 0.30f);
-   static void ResolveMachineCollision(float fromX, float fromZ, float& toX, float& toZ, float margin = 0.30f);
+   struct ActiveTableBox
+   {
+      bool valid = false;
+      float x = 0.f; // Placement X in cm (matching VRTableGrab::Placement)
+      float y = 0.f; // Placement Y in cm
+      float yaw = 0.f; // Degrees
+      float scale = 1.f;
+      float minX = -0.35f; // Local meters
+      float maxX = 0.35f;
+      float minZ = -0.65f;
+      float maxZ = 0.65f; // +Z is front (player/lockdown bar side)
+   };
+   static bool IsInsideAnyMachine(float x, float z, const ActiveTableBox* activeTable = nullptr, float sideMargin = 0.18f, float frontMargin = 0.08f);
+   static void ResolveMachineCollision(float fromX, float fromZ, float& toX, float& toZ, const ActiveTableBox* activeTable = nullptr, float sideMargin = 0.18f, float frontMargin = 0.08f);
+   static bool FindTeleportSnapSpot(float aimX, float aimZ, const ActiveTableBox* activeTable, float& outX, float& outZ, float& outFacingYawRad, float snapRadius = 0.95f);
    static bool IsHoldingAny() { return s_holdingAny.load(); }
    static void AddHeldYawOffset(float deltaYawDeg);
 

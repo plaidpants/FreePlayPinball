@@ -1063,7 +1063,8 @@ void VRDevice::OnTableSwitched(const PinTable* const table)
    SetRealOcclusionEnabled(m_passthroughEnabled && table->m_settings.GetPlayerVR_RealOcclusion());
    m_viewAdjustMode = ViewAdjustMode::None;
    m_grabEnabled = false;
-   m_walkModeOverride = false;
+   // In Virtual Arcade, keep the player in Walk Mode after activating a machine so they can position themselves before pressing X to play
+   m_walkModeOverride = activeRoom.has_value() && activeRoom->IsVirtualArcade();
    m_feetHeight = 0.f;
    m_feetMeasureDelay = 60;
    m_slope = 0.f;
@@ -2496,6 +2497,27 @@ void VRDevice::UpdateArcadeLocomotion(const bool allowed, const XrPosef& rawHead
    const bool holdingHologram = m_grabEnabled && HologramRoom::IsHoldingAny();
    const bool carryingMachine = holdingActiveTable || holdingHologram;
 
+   HologramRoom::ActiveTableBox activeBox;
+   if (g_pplayer && !g_pplayer->IsRoomMode() && g_pplayer->m_ptable)
+   {
+      const PinTable* const tbl = g_pplayer->m_ptable;
+      const Matrix3D toTracking = GetSpaceToTracking(PartGroupData::SpaceReference::SR_PLAYFIELD);
+      const float centerX = 0.5f * (tbl->m_left + tbl->m_right), centerY = 0.5f * (tbl->m_top + tbl->m_bottom);
+      const Vertex3Ds center = toTracking.MultiplyVectorNoPerspective({ centerX, centerY, 0.f });
+      const Vertex3Ds right = toTracking.MultiplyVectorNoPerspective({ centerX + 1000.f, centerY, 0.f }) - center;
+      activeBox.valid = true;
+      activeBox.x = -VPUTOCM(center.x);
+      activeBox.y = -VPUTOCM(center.z);
+      activeBox.yaw = RADTOANG(atan2f(-right.z, right.x));
+      activeBox.scale = GetTableScale();
+      const float halfW = 0.005f * VPUTOCM(tbl->m_right - tbl->m_left) + 0.06f;
+      const float halfL = 0.005f * VPUTOCM(tbl->m_bottom - tbl->m_top) + 0.08f;
+      activeBox.minX = -halfW;
+      activeBox.maxX = halfW;
+      activeBox.minZ = -halfL;
+      activeBox.maxZ = halfL;
+   }
+
    // 1. Left Stick = Smooth Walk / Strafe (also lets you carry a grabbed machine across rooms!)
    if (fabsf(leftX) > 0.18f || fabsf(leftY) > 0.18f)
    {
@@ -2520,7 +2542,7 @@ void VRDevice::UpdateArcadeLocomotion(const bool allowed, const XrPosef& rawHead
          ArcadeEnvironment::ClampWalkable(curX, curZ, nextX, nextZ);
          if (!carryingMachine)
          {
-            HologramRoom::ResolveMachineCollision(curX, curZ, nextX, nextZ, 0.30f);
+            HologramRoom::ResolveMachineCollision(curX, curZ, nextX, nextZ, &activeBox);
             ArcadeEnvironment::ClampWalkable(curX, curZ, nextX, nextZ);
          }
          m_locomotionX += (nextX - curX);
@@ -2581,7 +2603,7 @@ void VRDevice::UpdateArcadeLocomotion(const bool allowed, const XrPosef& rawHead
          const bx::Vec3 fwd = bx::mul(bx::Vec3(0.f, 0.f, -1.f), bx::Quaternion(q.x, q.y, q.z, q.w));
          const bx::Vec3 hfwd = bx::mul(bx::Vec3(0.f, 0.f, -1.f), bx::Quaternion(worldHead.orientation.x, worldHead.orientation.y, worldHead.orientation.z, worldHead.orientation.w));
          const float headYaw = atan2f(-hfwd.x, -hfwd.z);
-         const float facingYaw = headYaw + m_teleportDeltaYaw;
+         float facingYaw = headYaw + m_teleportDeltaYaw;
 
          // Smooth parabolic throw (v0 = 6.8 m/s, g = 9.8 m/s^2) down to floorY
          const float v0 = 6.8f;
@@ -2590,9 +2612,28 @@ void VRDevice::UpdateArcadeLocomotion(const bool allowed, const XrPosef& rawHead
          const float h = max(origin.y - floorY, 0.05f);
          const float disc = vy * vy + 2.f * g * h;
          const float tHit = clamp((vy + sqrtf(max(disc, 0.f))) / g, 0.05f, 1.45f);
-         const float tx = origin.x + fwd.x * v0 * tHit;
-         const float tz = origin.z + fwd.z * v0 * tHit;
-         const bool valid = ArcadeEnvironment::IsWalkable(tx, tz) && !HologramRoom::IsInsideAnyMachine(tx, tz, 0.30f);
+         float tx = origin.x + fwd.x * v0 * tHit;
+         float tz = origin.z + fwd.z * v0 * tHit;
+         float spotX = 0.f, spotZ = 0.f, spotYaw = 0.f;
+         bool valid = false;
+         if (HologramRoom::FindTeleportSnapSpot(tx, tz, &activeBox, spotX, spotZ, spotYaw))
+         {
+            // Snap cleanly to the machine's Play Spot and align facing directly toward the table
+            tx = spotX;
+            tz = spotZ;
+            facingYaw = spotYaw;
+            float delta = spotYaw - headYaw;
+            while (delta > static_cast<float>(M_PI))
+               delta -= 2.f * static_cast<float>(M_PI);
+            while (delta < -static_cast<float>(M_PI))
+               delta += 2.f * static_cast<float>(M_PI);
+            m_teleportDeltaYaw = delta;
+            valid = true;
+         }
+         else
+         {
+            valid = ArcadeEnvironment::IsWalkable(tx, tz) && !HologramRoom::IsInsideAnyMachine(tx, tz, &activeBox);
+         }
          const std::lock_guard lock(m_teleportMutex);
          m_teleportArcActive = true;
          m_teleportOrigin = origin;
