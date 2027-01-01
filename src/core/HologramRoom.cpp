@@ -1696,8 +1696,8 @@ void HologramRoom::Render(Renderer* const renderer, const bool isLoading)
    }
    const std::shared_ptr<Sampler> environment = s_holodeckEnvTex ? rd->m_texMan.LoadTexture(s_holodeckEnvTex.get(), false) : renderer->GetEnvironment();
    const std::shared_ptr<Sampler> radiance = s_holodeckRadianceTex ? rd->m_texMan.LoadTexture(s_holodeckRadianceTex.get(), false) : renderer->GetEnvironmentRadiance();
-   const float surfaceLight = isArcade ? 0.28f : 0.50f;
-   const float envScale = isArcade ? 0.85f : 1.60f;
+   const float surfaceLight = isArcade ? 0.42f : 0.52f;
+   const float envScale = isArcade ? 1.25f : 1.60f;
    const float otherLight = max(0.f, surfaceLight - envScale * s_holodeckEnvIrradiance); // Lamps above the table
    int rank = 0;
    for (const Visible& item : visible)
@@ -1741,6 +1741,8 @@ void HologramRoom::Render(Renderer* const renderer, const bool isLoading)
          rd->m_hologramRadiance = Hologram::HasMaterial(pass) ? radiance : nullptr;
          rd->ResetRenderState();
          rd->SetRenderState(RenderState::CULLMODE, RenderState::CULL_NONE); // Machines are often modeled with single sided panels
+         if (!isTransparent)
+            rd->SetRenderState(RenderState::ZFUNC, RenderState::Z_LESS);
          if (isTransparent)
          {
             rd->SetRenderState(RenderState::ZWRITEENABLE, pass == Hologram::Alpha ? RenderState::RS_TRUE : RenderState::RS_FALSE);

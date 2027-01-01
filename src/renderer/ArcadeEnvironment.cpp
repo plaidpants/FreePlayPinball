@@ -874,17 +874,25 @@ void ArcadeEnvironment::RenderSelectionAndControllers(Renderer* const renderer, 
          const float side = isRight ? 1.f : -1.f; // +1 = outer right on right hand, -1 = outer left on left hand
          const Vertex3Ds& p = hands[h].position;
          const float* const q = hands[h].orientation;
-         // Orthonormal basis from quaternion q
+         // Orthonormal basis from OpenXR grip/pose quaternion q
          const Vertex3Ds right { 1.f - 2.f * (q[1] * q[1] + q[2] * q[2]), 2.f * (q[0] * q[1] + q[3] * q[2]), 2.f * (q[0] * q[2] - q[3] * q[1]) };
-         const Vertex3Ds up    { 2.f * (q[0] * q[1] - q[3] * q[2]), 1.f - 2.f * (q[0] * q[0] + q[2] * q[2]), 2.f * (q[1] * q[2] + q[3] * q[0]) };
-         const Vertex3Ds fwd   { -2.f * (q[0] * q[2] + q[3] * q[1]), -2.f * (q[1] * q[2] - q[3] * q[0]), 2.f * (q[0] * q[0] + q[1] * q[1]) - 1.f };
+         const Vertex3Ds rawUp { 2.f * (q[0] * q[1] - q[3] * q[2]), 1.f - 2.f * (q[0] * q[0] + q[2] * q[2]), 2.f * (q[1] * q[2] + q[3] * q[0]) };
+         const Vertex3Ds rawFwd { -2.f * (q[0] * q[2] + q[3] * q[1]), -2.f * (q[1] * q[2] - q[3] * q[0]), 2.f * (q[0] * q[0] + q[1] * q[1]) - 1.f };
+
+         // Meta Quest Touch Plus faceplate is pitched ~42 deg forward relative to OpenXR grip/pose axes
+         constexpr float ca = 0.74314f, sa = 0.66913f; // cos(42 deg), sin(42 deg)
+         const Vertex3Ds fwd { rawFwd.x * ca - rawUp.x * sa, rawFwd.y * ca - rawUp.y * sa, rawFwd.z * ca - rawUp.z * sa };
+         const Vertex3Ds up  { rawFwd.x * sa + rawUp.x * ca, rawFwd.y * sa + rawUp.y * ca, rawFwd.z * sa + rawUp.z * ca };
 
          auto pt = [&](const float x, const float y, const float z) -> Vertex3Ds
          {
+            // Offset slightly up/forward from palm grip origin so the faceplate aligns directly with the real Touch Plus faceplate
+            const float ly = y + 0.022f;
+            const float lz = z + 0.012f;
             return {
-               p.x + right.x * x + up.x * y + fwd.x * z,
-               p.y + right.y * x + up.y * y + fwd.y * z,
-               p.z + right.z * x + up.z * y + fwd.z * z
+               p.x + right.x * x + up.x * ly + fwd.x * lz,
+               p.y + right.y * x + up.y * ly + fwd.y * lz,
+               p.z + right.z * x + up.z * ly + fwd.z * lz
             };
          };
          auto addBox = [&](const float x0, const float x1, const float y0, const float y1, const float z0, const float z1, const float u, const float v)
@@ -1009,33 +1017,33 @@ void ArcadeEnvironment::RenderSelectionAndControllers(Renderer* const renderer, 
             {
                if (moveMode)
                {
-                  addCallout(btnTopPos, { right.x * 0.055f + up.x * 0.048f, right.y * 0.055f + up.y * 0.048f, right.z * 0.055f + up.z * 0.048f }, "Y: DONE", true);
-                  addCallout(gripPos,   { right.x * 0.075f - up.x * 0.010f, right.y * 0.075f - up.y * 0.010f, right.z * 0.075f - up.z * 0.010f }, "GRIP: 2-HAND SCALE", false);
+                  addCallout(btnTopPos, { right.x * 0.045f + up.x * 0.068f, right.y * 0.045f + up.y * 0.068f, right.z * 0.045f + up.z * 0.068f }, "Y: DONE", true);
+                  addCallout(gripPos,   { right.x * 0.072f - up.x * 0.025f, right.y * 0.072f - up.y * 0.025f, right.z * 0.072f - up.z * 0.025f }, "GRIP: 2-HAND SCALE", false);
                   if (isArcade)
-                     addCallout(stickPos, { -right.x * 0.065f + up.x * 0.042f, -right.y * 0.065f + up.y * 0.042f, -right.z * 0.065f + up.z * 0.042f }, "STICK: CARRY", true);
+                     addCallout(stickPos, { -right.x * 0.075f + up.x * 0.048f, -right.y * 0.075f + up.y * 0.048f, -right.z * 0.075f + up.z * 0.048f }, "STICK: CARRY", true);
                }
                else
                {
-                  addCallout(btnTopPos, { right.x * 0.060f + up.x * 0.048f, right.y * 0.060f + up.y * 0.048f, right.z * 0.060f + up.z * 0.048f }, "Y: MOVE", false);
+                  addCallout(btnTopPos, { right.x * 0.045f + up.x * 0.068f, right.y * 0.045f + up.y * 0.068f, right.z * 0.045f + up.z * 0.068f }, "Y: MOVE", false);
                   if (hasActiveTable)
-                     addCallout(btnBotPos, { right.x * 0.068f + up.x * 0.012f, right.y * 0.068f + up.y * 0.012f, right.z * 0.068f + up.z * 0.012f }, "X: PLAY", true);
+                     addCallout(btnBotPos, { right.x * 0.072f + up.x * 0.010f, right.y * 0.072f + up.y * 0.010f, right.z * 0.072f + up.z * 0.010f }, "X: PLAY", true);
                   if (isArcade)
-                     addCallout(stickPos, { -right.x * 0.062f + up.x * 0.042f, -right.y * 0.062f + up.y * 0.042f, -right.z * 0.062f + up.z * 0.042f }, "STICK: WALK", true);
+                     addCallout(stickPos, { -right.x * 0.075f + up.x * 0.048f, -right.y * 0.075f + up.y * 0.048f, -right.z * 0.075f + up.z * 0.048f }, "STICK: WALK", true);
                }
             }
             else // Right controller
             {
                if (moveMode)
                {
-                  addCallout(gripPos,  { -right.x * 0.072f - up.x * 0.010f, -right.y * 0.072f - up.y * 0.010f, -right.z * 0.072f - up.z * 0.010f }, "GRIP: MOVE", true);
-                  addCallout(stickPos, { right.x * 0.070f + up.x * 0.046f, right.y * 0.070f + up.y * 0.046f, right.z * 0.070f + up.z * 0.046f },
+                  addCallout(gripPos,  { -right.x * 0.075f - up.x * 0.025f, -right.y * 0.075f - up.y * 0.025f, -right.z * 0.075f - up.z * 0.025f }, "GRIP: MOVE", true);
+                  addCallout(stickPos, { right.x * 0.078f + up.x * 0.052f, right.y * 0.078f + up.y * 0.052f, right.z * 0.078f + up.z * 0.052f },
                      isArcade ? "STICK: TURN/TILT" : "STICK: ROTATE/TILT", false);
                }
                else
                {
-                  addCallout(trigPos,  { fwd.x * 0.042f + up.x * 0.025f, fwd.y * 0.042f + up.y * 0.025f, fwd.z * 0.042f + up.z * 0.025f }, "TRIGGER: ACTIVATE", false);
+                  addCallout(trigPos,  { fwd.x * 0.048f + up.x * 0.032f, fwd.y * 0.048f + up.y * 0.032f, fwd.z * 0.048f + up.z * 0.032f }, "TRIGGER: ACTIVATE", false);
                   if (isArcade)
-                     addCallout(stickPos, { right.x * 0.072f + up.x * 0.046f, right.y * 0.072f + up.y * 0.046f, right.z * 0.072f + up.z * 0.046f }, "STICK: TELEPORT", true);
+                     addCallout(stickPos, { right.x * 0.078f + up.x * 0.052f, right.y * 0.078f + up.y * 0.052f, right.z * 0.078f + up.z * 0.052f }, "STICK: TELEPORT", true);
                }
             }
          }
@@ -1285,8 +1293,8 @@ void ArcadeEnvironment::RenderHoverBillboards(Renderer* const renderer, const Ve
          Vertex3Ds r { f.z, 0.f, -f.x };
          const float rlen = hypotf(r.x, r.z);
          if (rlen > 0.001f) { r.x /= rlen; r.z /= rlen; } else { r = { 1.f, 0.f, 0.f }; }
-         // u = cross(r, f)
-         const Vertex3Ds u { r.y * f.z - r.z * f.y, r.z * f.x - r.x * f.z, r.x * f.y - r.y * f.x };
+         // u = cross(f, r) so +u points upward in world space
+         const Vertex3Ds u { f.y * r.z - f.z * r.y, f.z * r.x - f.x * r.z, f.x * r.y - f.y * r.x };
          tl = { bb.position.x - r.x * halfW + u.x * halfH, bb.position.y - r.y * halfW + u.y * halfH, bb.position.z - r.z * halfW + u.z * halfH };
          tr = { bb.position.x + r.x * halfW + u.x * halfH, bb.position.y + r.y * halfW + u.y * halfH, bb.position.z + r.z * halfW + u.z * halfH };
          br = { bb.position.x + r.x * halfW - u.x * halfH, bb.position.y + r.y * halfW - u.y * halfH, bb.position.z + r.z * halfW - u.z * halfH };
