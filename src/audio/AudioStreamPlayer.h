@@ -50,6 +50,9 @@ private:
    uint64_t m_startTimestamp = 0;
    string m_name;
    bool m_resync = false;
+   bool m_hasPrevSpatial = false;
+   float m_prevMonoL = 1.f, m_prevMonoR = 1.f;
+   float m_prevGLL = 1.f, m_prevGLR = 0.f, m_prevGRL = 0.f, m_prevGRR = 1.f;
 };
 
 }

@@ -158,8 +158,9 @@ void InputManager::StartVRTableMove()
    if (!m_player->IsVR() || m_player->m_vrDevice->IsViewAdjustMode())
       return;
    m_player->m_vrDevice->ToggleViewAdjustMode(VRDevice::ViewAdjustMode::PositionAngle);
-   m_vrViewAdjustNotificationId = m_player->m_liveUI->PushNotification(
-      "Move Mode ON — Point & hold Grip to move/turn, both Grips to scale. Press Y or open Menu to finish"s, 600000, m_vrViewAdjustNotificationId);
+   if (!HologramRoom::IsShowHelpBillboards())
+      m_vrViewAdjustNotificationId = m_player->m_liveUI->PushNotification(
+         "Move Mode ON — Right Grip: Move, Both Grips: Scale, R-Stick: Rotate/Tilt, Y: Done"s, 600000, m_vrViewAdjustNotificationId);
 }
 #endif
 
@@ -1082,7 +1083,7 @@ void InputManager::CreateInputActions()
          if (m_player->IsRoomMode())
             return;
          const std::optional<PersistentRoom::Manifest> activeRoom = HologramRoom::GetActiveRoom();
-         if (!activeRoom.has_value() || !activeRoom->IsVirtualArcade())
+         if (!activeRoom.has_value())
             return;
          const bool wasWalk = m_player->m_vrDevice->IsWalkMode();
          const bool walkMode = m_player->m_vrDevice->ToggleWalkMode();
@@ -1091,11 +1092,11 @@ void InputManager::CreateInputActions()
             m_vrViewAdjustNotificationId = m_player->m_liveUI->PushNotification(
                "Move closer in front of the active table to enter Play Mode"s, 2200, m_vrViewAdjustNotificationId);
          }
-         else
+         else if (!HologramRoom::IsShowHelpBillboards())
          {
             m_vrViewAdjustNotificationId = m_player->m_liveUI->PushNotification(walkMode
-                  ? "Walk Mode — Use sticks to move & turn, Trigger to activate a machine (X to play)"s
-                  : "Play Mode — Sticks control nudge & plunger (X to walk)"s, 2500, m_vrViewAdjustNotificationId);
+                  ? (activeRoom->IsVirtualArcade() ? "Walk Mode (X to play)"s : "Browse Mode (X to play)"s)
+                  : "Play Mode (X to exit)"s, 2000, m_vrViewAdjustNotificationId);
          }
       }))->GetActionId();
    auto vrControllerCalibration = AddAction(std::make_unique<InputAction>(this, "VRControllerCalibration"s, "Align VR view using controllers"s, ""s,
@@ -1158,9 +1159,10 @@ void InputManager::CreateInputActions()
          if (!wasPressed || std::exchange(m_vrChangeViewLongPressed, false))
             return;
          const bool enabled = m_player->m_vrDevice->ToggleViewAdjustMode(VRDevice::ViewAdjustMode::PositionAngle) != VRDevice::ViewAdjustMode::None;
-         m_vrViewAdjustNotificationId = m_player->m_liveUI->PushNotification(enabled
-               ? "Move Mode ON — Point & hold Grip to move/turn, both Grips to scale. Press Y to finish"s
-               : "Move Mode OFF — Layout saved"s, enabled ? 600000 : 2000, m_vrViewAdjustNotificationId);
+         if (!HologramRoom::IsShowHelpBillboards() || !enabled)
+            m_vrViewAdjustNotificationId = m_player->m_liveUI->PushNotification(enabled
+               ? "Move Mode ON — Right Grip: Move, Both Grips: Scale, R-Stick: Rotate/Tilt, Y: Done"s
+               : "Layout saved"s, enabled ? 600000 : 1500, m_vrViewAdjustNotificationId);
       }))->GetActionId();
    #else
    m_vrViewAwayActionId = vrFront;

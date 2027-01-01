@@ -95,24 +95,52 @@ void AudioStreamPlayer::Enqueue(const uint8_t* buffer, int length)
       {
          outSamples = nSamples * 2;
          m_stereoBuffer.resize(outSamples);
-         const float gL = spatialMono ? monoL : 1.f;
-         const float gR = spatialMono ? monoR : 1.f;
+         const float targetL = spatialMono ? monoL : 1.f;
+         const float targetR = spatialMono ? monoR : 1.f;
+         const float startL = m_hasPrevSpatial ? m_prevMonoL : targetL;
+         const float startR = m_hasPrevSpatial ? m_prevMonoR : targetR;
+         const int ramp = min(nSamples, 128);
+         const float invRamp = ramp > 0 ? (1.f / static_cast<float>(ramp)) : 1.f;
          for (int i = 0; i < nSamples; ++i)
          {
+            const float t = (i < ramp) ? (static_cast<float>(i + 1) * invRamp) : 1.f;
+            const float gL = startL + (targetL - startL) * t;
+            const float gR = startR + (targetR - startR) * t;
             const float s = m_levelBuffer[i];
             m_stereoBuffer[i * 2] = s * gL;
             m_stereoBuffer[i * 2 + 1] = s * gR;
          }
+         m_prevMonoL = targetL;
+         m_prevMonoR = targetR;
+         m_hasPrevSpatial = true;
          outFloat = m_stereoBuffer.data();
       }
       else if (spatialStereo)
       {
-         for (int i = 0; i + 1 < nSamples; i += 2)
+         const float sLL = m_hasPrevSpatial ? m_prevGLL : gLL;
+         const float sLR = m_hasPrevSpatial ? m_prevGLR : gLR;
+         const float sRL = m_hasPrevSpatial ? m_prevGRL : gRL;
+         const float sRR = m_hasPrevSpatial ? m_prevGRR : gRR;
+         const int nFrames = nSamples / 2;
+         const int ramp = min(nFrames, 128);
+         const float invRamp = ramp > 0 ? (1.f / static_cast<float>(ramp)) : 1.f;
+         for (int f = 0; f < nFrames; ++f)
          {
+            const float t = (f < ramp) ? (static_cast<float>(f + 1) * invRamp) : 1.f;
+            const float cLL = sLL + (gLL - sLL) * t;
+            const float cLR = sLR + (gLR - sLR) * t;
+            const float cRL = sRL + (gRL - sRL) * t;
+            const float cRR = sRR + (gRR - sRR) * t;
+            const int i = f * 2;
             const float inL = m_levelBuffer[i], inR = m_levelBuffer[i + 1];
-            m_levelBuffer[i] = gLL * inL + gRL * inR;
-            m_levelBuffer[i + 1] = gLR * inL + gRR * inR;
+            m_levelBuffer[i] = cLL * inL + cRL * inR;
+            m_levelBuffer[i + 1] = cLR * inL + cRR * inR;
          }
+         m_prevGLL = gLL;
+         m_prevGLR = gLR;
+         m_prevGRL = gRL;
+         m_prevGRR = gRR;
+         m_hasPrevSpatial = true;
       }
       const int outBytes = outSamples * sampleBytes;
       if (isFloat)

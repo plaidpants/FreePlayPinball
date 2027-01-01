@@ -61,8 +61,8 @@ void HologramPage::BuildPage()
          const int curSubRoom = ArcadeEnvironment::GetSubRoomAt(head.x, head.z);
          static constexpr const char* subRoomNames[ArcadeEnvironment::NumSubRooms] = { "Main Hall", "East Wing", "VIP Back Room" };
          AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Info,
-            std::format("Current Room: {} ({}/{})  |  Main {}/4, East {}/4, VIP {}/4",
-               subRoomNames[curSubRoom], room->GetSubRoomMachineCount(curSubRoom), ArcadeEnvironment::MaxMachinesPerSubRoom,
+            std::format("Current Room: {} ({})  |  Main {}, East {}, VIP {}",
+               subRoomNames[curSubRoom], room->GetSubRoomMachineCount(curSubRoom),
                room->GetSubRoomMachineCount(0), room->GetSubRoomMachineCount(1), room->GetSubRoomMachineCount(2))));
 
          AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Info,
@@ -79,14 +79,6 @@ void HologramPage::BuildPage()
                   : VRDevice::LocomotionTurnMode::Snap;
                vr->SetLocomotionTurnMode(next);
                RequestRebuild();
-            }));
-
-         AddItem(std::make_unique<InGameUIItem>("Return to Arcade Entrance"s,
-            "Reset your position back to the Main Hall entrance"s,
-            [this, vr]()
-            {
-               vr->ResetLocomotion();
-               m_player->m_liveUI->HideUI();
             }));
       }
 

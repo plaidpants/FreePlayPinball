@@ -3,6 +3,9 @@
 #include "core/stdafx.h"
 #include "HomePage.h"
 
+#ifdef ENABLE_XR
+#include "core/HologramRoom.h"
+#endif
 #include "core/TournamentFile.h"
 #include "core/VPApp.h"
 #include "input/FactorySettings.h"
@@ -113,8 +116,16 @@ void HomePage::BuildPage()
 
    // Quit the table, at the top of the menu (with the quick switches) as it is the most used action on standalone devices
    if (g_isMobile)
-      AddItem(std::make_unique<InGameUIItem>("Quit Table"s, "Select to leave this table and go back to the table list"s,
+   {
+      bool inHolodeck = false;
+      #ifdef ENABLE_XR
+      inHolodeck = HologramRoom::GetActiveRoom().has_value();
+      #endif
+      AddItem(std::make_unique<InGameUIItem>(
+         inHolodeck ? "Exit Holodeck"s : "Quit Table"s,
+         inHolodeck ? "Save this Holodeck and return to the table list"s : "Select to leave this table and go back to the table list"s,
          [this]() { m_player->m_ptable->QuitPlayer(Player::CS_CLOSE_CAPTURE_SCREENSHOT); }));
+   }
 
    #ifdef ENABLE_BGFX
    // Replace the picture of the table list, which is otherwise only taken once, when leaving a table which has none

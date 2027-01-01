@@ -34,6 +34,8 @@ public:
    static int GetSubRoomAt(float x, float z);
    static bool IsSubRoomVisible(int viewerSubRoom, int targetSubRoom);
    static bool IsWalkable(float x, float z, float margin = 0.35f);
+   // Returns true if the horizontal segment (x0,z0)->(x1,z1) does not cross any solid arcade wall
+   static bool HasLineOfSight(float x0, float z0, float x1, float z1);
    // Clamps/slides a target (x, z) position inside the walkable 3-room arcade floorplan
    static void ClampWalkable(float fromX, float fromZ, float& toX, float& toZ, float margin = 0.35f);
 

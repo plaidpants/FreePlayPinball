@@ -181,6 +181,23 @@ bool ArcadeEnvironment::IsWalkable(const float x, const float z, const float mar
    return false;
 }
 
+bool ArcadeEnvironment::HasLineOfSight(const float x0, const float z0, const float x1, const float z1)
+{
+   const float dist = hypotf(x1 - x0, z1 - z0);
+   if (dist < 0.05f)
+      return true;
+   const int steps = max(2, static_cast<int>(ceilf(dist / 0.15f)));
+   for (int i = 1; i < steps; i++)
+   {
+      const float t = static_cast<float>(i) / static_cast<float>(steps);
+      const float x = x0 + (x1 - x0) * t;
+      const float z = z0 + (z1 - z0) * t;
+      if (!IsWalkable(x, z, 0.08f))
+         return false;
+   }
+   return true;
+}
+
 void ArcadeEnvironment::ClampWalkable(const float fromX, const float fromZ, float& toX, float& toZ, const float margin)
 {
    if (IsWalkable(toX, toZ, margin))
@@ -695,8 +712,11 @@ void ArcadeEnvironment::RenderTeleportArc(Renderer* const renderer, const Vertex
    const float arrowU = valid ? 0.625f : 0.375f; // Bright gold orientation arrow when valid
 
    // Render subtle Play Spot floor pads in front of each visible pinball table
+   // (hide the pad currently targeted by the teleport ring so there aren't two overlapping arrows)
    for (const PlaySpot& spot : playSpots)
    {
+      if (valid && hypotf(spot.x - target.x, spot.z - target.z) < 0.15f)
+         continue;
       const float padY = floorY - 0.004f;
       constexpr int padSegs = 20;
       constexpr float pIn = 0.21f, pOut = 0.26f;

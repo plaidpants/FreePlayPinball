@@ -1063,8 +1063,8 @@ void VRDevice::OnTableSwitched(const PinTable* const table)
    SetRealOcclusionEnabled(m_passthroughEnabled && table->m_settings.GetPlayerVR_RealOcclusion());
    m_viewAdjustMode = ViewAdjustMode::None;
    m_grabEnabled = false;
-   // In Virtual Arcade, keep the player in Walk Mode after activating a machine so they can position themselves before pressing X to play
-   m_walkModeOverride = activeRoom.has_value() && activeRoom->IsVirtualArcade();
+   // In any Holodeck (Virtual Arcade or Mixed Reality), keep the player out of Play Mode after activating a machine until they press X to play
+   m_walkModeOverride = activeRoom.has_value();
    m_feetHeight = 0.f;
    m_feetMeasureDelay = 60;
    m_slope = 0.f;
@@ -2279,9 +2279,9 @@ void VRDevice::UpdateTableGrab()
    m_nearActiveTable = nearActiveTable;
    if (!nearActiveTable && !m_walkModeOverride.load())
    {
-      // Never leave Play Mode armed when walking away from the table
+      // Never leave Play Mode armed when walking away from the table in any Holodeck
       const std::optional<PersistentRoom::Manifest> activeRoom = HologramRoom::GetActiveRoom();
-      if (activeRoom.has_value() && activeRoom->IsVirtualArcade())
+      if (activeRoom.has_value())
          m_walkModeOverride = true;
    }
    const bool inPlayZone = !isRoomMode && !m_walkModeOverride.load() && nearActiveTable;
@@ -2451,12 +2451,50 @@ void VRDevice::UpdateArcadeLocomotion(const bool allowed, const XrPosef& rawHead
       m_locomotionX = 0.f;
       m_locomotionZ = 0.f;
       m_locomotionYaw = 0.f;
-      m_walkModeOverride = false;
+      if (!activeRoom.has_value())
+         m_walkModeOverride = false;
       m_snapTurnLatch = false;
       m_teleportAiming = false;
       m_teleportDeltaYaw = 0.f;
-      const std::lock_guard lock(m_teleportMutex);
-      m_teleportArcActive = false;
+      {
+         const std::lock_guard lock(m_teleportMutex);
+         m_teleportArcActive = false;
+      }
+      // Still allow Right Stick rotate (360) and front-to-back tilt while gripping a machine in Mixed Reality Move Mode
+      if (activeRoom.has_value() && m_grabEnabled && m_xrInputHandler)
+      {
+         const bool holdingActiveTable = m_tableGrab.IsHolding();
+         const bool holdingHologram = HologramRoom::IsHoldingAny();
+         if (holdingActiveTable || holdingHologram)
+         {
+            const float rightX = m_xrInputHandler->GetStickAxis(2);
+            const float rightY = m_xrInputHandler->GetStickAxis(3);
+            if (fabsf(rightX) > 0.20f)
+            {
+               const float deltaDeg = -rightX * 90.f * dt;
+               if (holdingHologram)
+                  HologramRoom::AddHeldYawOffset(deltaDeg);
+               else if (holdingActiveTable)
+               {
+                  m_tableGrab.AddYawOffset(deltaDeg);
+                  m_tableYaw = std::remainder(m_tableYaw + deltaDeg, 360.f);
+                  m_worldDirty = true;
+               }
+            }
+            if (fabsf(rightY) > 0.20f)
+            {
+               const float deltaPitch = rightY * 25.f * dt;
+               if (holdingHologram)
+                  HologramRoom::AddHeldPitchOffset(deltaPitch);
+               else if (holdingActiveTable)
+               {
+                  m_tableGrab.AddPitchOffset(deltaPitch);
+                  m_tablePitch = clamp(m_tablePitch + deltaPitch, -15.f, 15.f);
+                  m_worldDirty = true;
+               }
+            }
+         }
+      }
       return;
    }
 
@@ -2634,7 +2672,8 @@ void VRDevice::UpdateArcadeLocomotion(const bool allowed, const XrPosef& rawHead
          float tz = origin.z + fwd.z * v0 * tHit;
          float spotX = 0.f, spotZ = 0.f, spotYaw = 0.f;
          bool valid = false;
-         if (HologramRoom::FindTeleportSnapSpot(tx, tz, &activeBox, spotX, spotZ, spotYaw))
+         if (HologramRoom::FindTeleportSnapSpot(tx, tz, &activeBox, spotX, spotZ, spotYaw)
+            && ArcadeEnvironment::HasLineOfSight(worldHead.position.x, worldHead.position.z, spotX, spotZ))
          {
             // Snap cleanly to the machine's Play Spot and align facing directly toward the table
             tx = spotX;
@@ -2650,7 +2689,9 @@ void VRDevice::UpdateArcadeLocomotion(const bool allowed, const XrPosef& rawHead
          }
          else
          {
-            valid = ArcadeEnvironment::IsWalkable(tx, tz) && !HologramRoom::IsInsideAnyMachine(tx, tz, &activeBox);
+            valid = ArcadeEnvironment::IsWalkable(tx, tz)
+               && ArcadeEnvironment::HasLineOfSight(worldHead.position.x, worldHead.position.z, tx, tz)
+               && !HologramRoom::IsInsideAnyMachine(tx, tz, &activeBox);
          }
          const std::lock_guard lock(m_teleportMutex);
          m_teleportArcActive = true;

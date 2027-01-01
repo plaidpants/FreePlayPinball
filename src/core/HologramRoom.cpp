@@ -255,6 +255,103 @@ vector<HologramRoom::TableEntry> HologramRoom::GetAllTables()
    return tables;
 }
 
+namespace
+{
+VRTableGrab::Placement FindNonOverlappingPlacement(const Player* const player, const bool isArcade, const int targetSubRoom,
+   const vector<std::pair<float, float>>& occupiedXZ, const float floorHeight)
+{
+   auto minDistToOccupied = [&](const float x, const float z) -> float
+   {
+      float best = 1e6f;
+      for (const auto& [ox, oz] : occupiedXZ)
+         best = min(best, hypotf(x - ox, z - oz));
+      return best;
+   };
+
+   struct Candidate { float x, z, yaw; };
+   vector<Candidate> candidates;
+
+   if (isArcade)
+   {
+      const ArcadeEnvironment::RoomBounds b = ArcadeEnvironment::GetSubRoomBounds(targetSubRoom);
+      const float cx = 0.5f * (b.minX + b.maxX);
+      const float northZ = b.minZ + 1.35f;
+      const float southZ = b.maxZ - 1.35f;
+      const float marginX = 0.80f;
+      const float stepX = 1.15f;
+
+      auto addRow = [&](const float z, const float yaw)
+      {
+         for (int k = 0; k <= 8; k++)
+         {
+            const float dx = (k == 0) ? 0.f : stepX * static_cast<float>((k + 1) / 2) * (k % 2 == 1 ? 1.f : -1.f);
+            const float x = cx + dx;
+            if (x >= b.minX + marginX && x <= b.maxX - marginX)
+               candidates.push_back({ x, z, yaw });
+         }
+      };
+      addRow(northZ, 0.f);
+      addRow(southZ, 180.f);
+      // Fallback interior grid if wall rows are full
+      for (float z = northZ + 1.35f; z <= southZ - 1.25f; z += 1.35f)
+         addRow(z, 0.f);
+   }
+   else
+   {
+      float centerX_m = 0.f, centerZ_m = -1.6f;
+      float rightX = 1.f, rightZ = 0.f;
+      if (player && !player->IsRoomMode() && player->m_ptable && player->m_vrDevice)
+      {
+         const PinTable* const table = player->m_ptable;
+         const Matrix3D toTracking = player->m_vrDevice->GetSpaceToTracking(PartGroupData::SpaceReference::SR_PLAYFIELD);
+         const float centerX = 0.5f * (table->m_left + table->m_right), centerY = 0.5f * (table->m_top + table->m_bottom);
+         const Vertex3Ds center = toTracking.MultiplyVectorNoPerspective({ centerX, centerY, 0.f });
+         const Vertex3Ds right = toTracking.MultiplyVectorNoPerspective({ centerX + 1000.f, centerY, 0.f }) - center;
+         const float length = max(sqrtf(right.x * right.x + right.z * right.z), 0.001f);
+         centerX_m = center.x * VPUToMeters;
+         centerZ_m = center.z * VPUToMeters;
+         rightX = right.x / length;
+         rightZ = right.z / length;
+      }
+      const float yaw = RADTOANG(atan2f(-rightZ, rightX));
+      for (int k = 0; k <= 8; k++)
+      {
+         const float offset = (k == 0) ? 0.f : 1.05f * static_cast<float>((k + 1) / 2) * (k % 2 == 1 ? 1.f : -1.f);
+         candidates.push_back({ centerX_m + rightX * offset, centerZ_m + rightZ * offset, yaw });
+      }
+   }
+
+   Candidate bestCand = candidates.empty() ? Candidate { 0.f, -1.6f, 0.f } : candidates.front();
+   float bestMinDist = -1.f;
+   for (const Candidate& c : candidates)
+   {
+      if (isArcade && !ArcadeEnvironment::IsWalkable(c.x, c.z, 0.45f))
+         continue;
+      const float d = minDistToOccupied(c.x, c.z);
+      if (d >= 1.05f)
+      {
+         bestCand = c;
+         bestMinDist = d;
+         break;
+      }
+      if (d > bestMinDist)
+      {
+         bestCand = c;
+         bestMinDist = d;
+      }
+   }
+
+   VRTableGrab::Placement p {};
+   p.x = -100.f * bestCand.x;
+   p.y = -100.f * bestCand.z;
+   p.yaw = bestCand.yaw;
+   p.pitch = 0.f;
+   p.height = floorHeight;
+   p.scale = 1.f;
+   return p;
+}
+}
+
 bool HologramRoom::OpenTable(const std::filesystem::path& tablePath)
 {
 #ifndef __LIBVPINBALL__
@@ -263,6 +360,125 @@ bool HologramRoom::OpenTable(const std::filesystem::path& tablePath)
    std::error_code ec;
    if (!m_player || tablePath.empty() || !std::filesystem::exists(tablePath, ec))
       return false;
+
+   const bool fromRoomMode = m_player->IsRoomMode();
+   const string wantedStem = lowerCase(tablePath.stem().string());
+
+   // Already active?
+   if (!fromRoomMode && m_player->m_ptable && !m_player->m_ptable->m_filename.empty()
+      && lowerCase(m_player->m_ptable->m_filename.stem().string()) == wantedStem)
+   {
+      Notify("This table is already active"s, 2500);
+      return false;
+   }
+
+   // If this table is already in the Holodeck as a hologram, switch to it in place instead of duplicating it
+   int existingIndex = -1;
+   bool hasActiveRoom = false;
+   bool isArcade = false;
+   bool isMr = true;
+   int maxMachines = 4;
+   int totalMachines = 0;
+   vector<std::pair<float, float>> occupiedXZ;
+   {
+      const std::lock_guard lock(s_mutex);
+      for (size_t i = 0; i < s_instances.size(); i++)
+      {
+         const Instance& inst = s_instances[i];
+         if (inst.switchingOut)
+            continue;
+         occupiedXZ.emplace_back(-0.01f * inst.placement.x, -0.01f * inst.placement.y);
+         if (inst.model && lowerCase(inst.model->path.stem().string()) == wantedStem)
+            existingIndex = static_cast<int>(i);
+      }
+      hasActiveRoom = s_activeRoom.has_value();
+      if (hasActiveRoom)
+      {
+         maxMachines = s_activeRoom->maxMachines;
+         isArcade = s_activeRoom->IsVirtualArcade();
+         isMr = s_activeRoom->IsMixedReality();
+      }
+      totalMachines = static_cast<int>(s_instances.size()) + (fromRoomMode ? 0 : 1);
+   }
+   if (existingIndex >= 0)
+      return SwitchTo(static_cast<size_t>(existingIndex));
+
+   // Prevent silently dropping the active table if the Holodeck is already full
+   if (hasActiveRoom && totalMachines >= maxMachines)
+   {
+      Notify(std::format("Holodeck is full ({}/{} max in {}) — remove a machine first",
+         totalMachines, maxMachines, isMr ? "Mixed Reality" : "Virtual Arcade"), 4500);
+      return false;
+   }
+
+   const VRDevice* const vr = m_player->m_vrDevice;
+   const float floorHeight = vr ? vr->GetRoomFloorHeight() : 0.f;
+
+   // Preserve the currently active table as a hologram in its current spot (if it has a recording)
+   if (!fromRoomMode && m_player->m_ptable && vr)
+   {
+      const PinTable* const table = m_player->m_ptable;
+      const Matrix3D toTracking = vr->GetSpaceToTracking(PartGroupData::SpaceReference::SR_PLAYFIELD);
+      const float centerX = 0.5f * (table->m_left + table->m_right), centerY = 0.5f * (table->m_top + table->m_bottom);
+      const Vertex3Ds center = toTracking.MultiplyVectorNoPerspective({ centerX, centerY, 0.f });
+      const Vertex3Ds right = toTracking.MultiplyVectorNoPerspective({ centerX + 1000.f, centerY, 0.f }) - center;
+      occupiedXZ.emplace_back(center.x * VPUToMeters, center.z * VPUToMeters);
+
+      const std::filesystem::path currentTablePath = table->m_filename;
+      if (!currentTablePath.empty())
+      {
+         std::filesystem::path outHoloPath = GetFolder() / currentTablePath.stem();
+         outHoloPath += ".hologram";
+         if (std::filesystem::exists(outHoloPath, ec))
+         {
+            const string outStem = lowerCase(currentTablePath.stem().string());
+            bool alreadyInInstances = false;
+            {
+               const std::lock_guard lock(s_mutex);
+               for (const Instance& inst : s_instances)
+                  if (!inst.switchingOut && inst.model && lowerCase(inst.model->path.stem().string()) == outStem)
+                     alreadyInInstances = true;
+            }
+            if (!alreadyInInstances)
+            {
+               if (std::shared_ptr<Hologram> hologram = Hologram::Load(outHoloPath); hologram)
+               {
+                  auto outModel = std::make_shared<Model>();
+                  outModel->hologram = std::move(hologram);
+                  outModel->path = outHoloPath;
+                  outModel->tablePath = currentTablePath;
+                  outModel->tablePathChecked = true;
+
+                  VRTableGrab::Placement curPlacement {};
+                  curPlacement.x = -100.f * center.x * VPUToMeters;
+                  curPlacement.y = -100.f * center.z * VPUToMeters;
+                  curPlacement.yaw = RADTOANG(atan2f(-right.z, right.x));
+                  curPlacement.pitch = vr->GetTablePitch();
+                  curPlacement.height = floorHeight + vr->GetSceneOffset().z;
+                  curPlacement.scale = vr->GetTableScale();
+
+                  const std::lock_guard lock(s_mutex);
+                  Instance& outInst = s_instances.emplace_back();
+                  outInst.model = std::move(outModel);
+                  outInst.placement = curPlacement;
+                  outInst.subRoom = isArcade
+                     ? ArcadeEnvironment::GetSubRoomAt(-0.01f * curPlacement.x, -0.01f * curPlacement.y)
+                     : 0;
+               }
+            }
+         }
+      }
+   }
+
+   // Place the newly opened table in the viewer's current sub-room at a non-overlapping spot
+   if (hasActiveRoom && vr)
+   {
+      const Vertex3Ds head = vr->GetWorldHeadPosition();
+      const int targetSubRoom = isArcade ? ArcadeEnvironment::GetSubRoomAt(head.x, head.z) : 0;
+      VRTableGrab::Placement newPlacement = FindNonOverlappingPlacement(m_player, isArcade, targetSubRoom, occupiedXZ, 0.f);
+      const std::lock_guard lock(s_mutex);
+      s_pendingTablePlacement = newPlacement;
+   }
 
    SaveActiveRoomIfNeeded();
    s_skipSaveOnShutdown = true;
@@ -302,8 +518,8 @@ int HologramRoom::GetSubRoomMachineCount(const int subRoom) const
 
 bool HologramRoom::Add(const std::filesystem::path& path)
 {
-   // Enforce room limits if a persistent room is active (or default MR limit)
-   int maxMachines = 6;
+   // Enforce total Holodeck machine limit (12 in Virtual Arcade, 4 in Mixed Reality — no per-sub-room cap)
+   int maxMachines = 4;
    int softWarningCount = 4;
    bool isMr = true;
    bool isArcade = false;
@@ -318,10 +534,13 @@ bool HologramRoom::Add(const std::filesystem::path& path)
       Notify("This machine is already active in this Holodeck"s, 2500);
       return false;
    }
+   vector<std::pair<float, float>> occupiedXZ;
    {
       const std::lock_guard lock(s_mutex);
       for (const Instance& instance : s_instances)
       {
+         if (!instance.switchingOut)
+            occupiedXZ.emplace_back(-0.01f * instance.placement.x, -0.01f * instance.placement.y);
          if (!instance.switchingOut && instance.model && lowerCase(instance.model->path.stem().string()) == wantedStem)
          {
             const string name = instance.model->hologram ? instance.model->hologram->m_name : path.stem().string();
@@ -344,14 +563,15 @@ bool HologramRoom::Add(const std::filesystem::path& path)
       }
    }
    if (isArcade)
-   {
       targetSubRoom = ArcadeEnvironment::GetSubRoomAt(playerHead.x, playerHead.z);
-      const int roomCount = GetSubRoomMachineCount(targetSubRoom);
-      if (roomCount >= ArcadeEnvironment::MaxMachinesPerSubRoom)
-      {
-         Notify(std::format("This arcade room is full ({}/{}) — move to another room to add more", roomCount, ArcadeEnvironment::MaxMachinesPerSubRoom), 4000);
-         return false;
-      }
+
+   if (m_player && !m_player->IsRoomMode() && m_player->m_ptable && m_player->m_vrDevice)
+   {
+      const PinTable* const table = m_player->m_ptable;
+      const Matrix3D toTracking = m_player->m_vrDevice->GetSpaceToTracking(PartGroupData::SpaceReference::SR_PLAYFIELD);
+      const float centerX = 0.5f * (table->m_left + table->m_right), centerY = 0.5f * (table->m_top + table->m_bottom);
+      const Vertex3Ds center = toTracking.MultiplyVectorNoPerspective({ centerX, centerY, 0.f });
+      occupiedXZ.emplace_back(center.x * VPUToMeters, center.z * VPUToMeters);
    }
 
    std::shared_ptr<Model> model;
@@ -375,52 +595,16 @@ bool HologramRoom::Add(const std::filesystem::path& path)
    }
 
    const bool isRoomMode = m_player && m_player->IsRoomMode();
-   float centerX_m = 0.f, centerZ_m = -1.6f;
-   float rightX = 1.f, rightZ = 0.f;
-   if (isArcade)
-   {
-      const ArcadeEnvironment::RoomBounds bounds = ArcadeEnvironment::GetSubRoomBounds(targetSubRoom);
-      centerX_m = 0.5f * (bounds.minX + bounds.maxX);
-      centerZ_m = bounds.minZ + 1.35f;
-      rightX = 1.f;
-      rightZ = 0.f;
-   }
-   else if (!isRoomMode && m_player && m_player->m_ptable && m_player->m_vrDevice)
-   {
-      // On the right of the active table, then on its left, then further
-      const PinTable* const table = m_player->m_ptable;
-      const Matrix3D toTracking = m_player->m_vrDevice->GetSpaceToTracking(PartGroupData::SpaceReference::SR_PLAYFIELD);
-      const float centerX = 0.5f * (table->m_left + table->m_right), centerY = 0.5f * (table->m_top + table->m_bottom);
-      const Vertex3Ds center = toTracking.MultiplyVectorNoPerspective({ centerX, centerY, 0.f });
-      const Vertex3Ds right = toTracking.MultiplyVectorNoPerspective({ centerX + 1000.f, centerY, 0.f }) - center;
-      const float length = max(sqrtf(right.x * right.x + right.z * right.z), 0.001f);
-      centerX_m = center.x * VPUToMeters;
-      centerZ_m = center.z * VPUToMeters;
-      rightX = right.x / length;
-      rightZ = right.z / length;
-   }
+   const float floorHeight = m_player && m_player->m_vrDevice ? m_player->m_vrDevice->GetRoomFloorHeight() : 0.f;
+   const VRTableGrab::Placement placement = FindNonOverlappingPlacement(m_player, isArcade, targetSubRoom, occupiedXZ, floorHeight);
 
    int totalAfter = 0;
    {
       const std::lock_guard lock(s_mutex);
-      int rank = static_cast<int>(s_instances.size());
-      if (isArcade)
-      {
-         rank = 0;
-         for (const Instance& existing : s_instances)
-            if (existing.subRoom == targetSubRoom)
-               rank++;
-      }
-      const float offset = (isRoomMode || isArcade)
-         ? (rank == 0 ? 0.f : 1.05f * static_cast<float>((rank + 1) / 2) * (rank % 2 == 1 ? 1.f : -1.f))
-         : (0.9f * static_cast<float>(rank / 2 + 1) * (rank % 2 == 0 ? 1.f : -1.f));
       Instance& instance = s_instances.emplace_back();
       instance.model = std::move(model);
       instance.subRoom = targetSubRoom;
-      instance.placement.x = -100.f * (centerX_m + rightX * offset);
-      instance.placement.y = -100.f * (centerZ_m + rightZ * offset);
-      instance.placement.yaw = RADTOANG(atan2f(-rightZ, rightX));
-      instance.placement.height = m_player && m_player->m_vrDevice ? m_player->m_vrDevice->GetRoomFloorHeight() : 0.f;
+      instance.placement = placement;
       s_selectedIndex = static_cast<int>(s_instances.size()) - 1;
       totalAfter = static_cast<int>(s_instances.size()) + (!isRoomMode ? 1 : 0);
       PLOGI << std::format("Hologram of '{}' added to subRoom {}, {} in the holodeck", instance.model->hologram->m_name, targetSubRoom, s_instances.size());
@@ -1303,27 +1487,10 @@ void HologramRoom::Render(Renderer* const renderer)
                else
                {
                   bb.title = "ACTIVE TABLE";
-                  bb.line1 = isArcade ? (nearTable ? "PRESS X: ENTER PLAY MODE" : "MOVE CLOSER TO PRESS X FOR PLAY MODE") : "READY TO PLAY";
+                  bb.line1 = nearTable ? "PRESS X: ENTER PLAY MODE" : "MOVE CLOSER TO PRESS X FOR PLAY MODE";
                   bb.line2 = isArcade ? "PRESS Y: MOVE TABLE  |  L/R STICK: WALK/TELEPORT" : "PRESS Y: MOVE TABLE";
                }
                billboards.push_back(std::move(bb));
-
-               // Side card beside the active table explaining Play Mode controls
-               if (!moveMode)
-               {
-                  const float rlen = max(hypotf(rightVec.x, rightVec.z), 0.001f);
-                  const float rx = rightVec.x / rlen, rz = rightVec.z / rlen;
-                  const float sideOffset = max(0.72f, 0.90f * sc);
-                  ArcadeEnvironment::HoverBillboard sideBB;
-                  sideBB.position = { wx + rx * sideOffset, floorY + clamp(1.38f * sc, 1.05f, 1.65f), wz + rz * sideOffset };
-                  sideBB.width = 0.86f;
-                  sideBB.height = 0.24f;
-                  sideBB.cyanBorder = false;
-                  sideBB.title = "PLAY MODE CONTROLS";
-                  sideBB.line1 = "TRIGGERS: FLIPPERS  |  GRIPS: MAGNA-SAVE";
-                  sideBB.line2 = "L-STICK: NUDGE  |  R-STICK: PLUNGER  |  A: START  B: COIN";
-                  billboards.push_back(std::move(sideBB));
-               }
             }
          }
          if (visibleSelInst && visibleSelInst->model && visibleSelInst->model->hologram)
@@ -1361,6 +1528,34 @@ void HologramRoom::Render(Renderer* const renderer)
          if (!billboards.empty())
             s_arcadeEnv.RenderHoverBillboards(renderer, headPos, billboards);
       }
+   }
+   else if (s_showHelpBillboards.load() && !m_player->IsRoomMode() && m_player->m_ptable)
+   {
+      // Side card beside the active table explaining Play Mode controls (only shown once in Play Mode)
+      const PinTable* const tbl = m_player->m_ptable;
+      const Matrix3D toTracking = m_player->m_vrDevice->GetSpaceToTracking(PartGroupData::SpaceReference::SR_PLAYFIELD);
+      const float centerX = 0.5f * (tbl->m_left + tbl->m_right), centerY = 0.5f * (tbl->m_top + tbl->m_bottom);
+      const Vertex3Ds center = toTracking.MultiplyVectorNoPerspective({ centerX, centerY, 0.f });
+      const Vertex3Ds rightVec = toTracking.MultiplyVectorNoPerspective({ centerX + 1000.f, centerY, 0.f }) - center;
+      const float wx = center.x * VPUToMeters;
+      const float wz = center.z * VPUToMeters;
+      const float sc = max(m_player->m_vrDevice->GetTableScale(), 0.25f);
+      const float floorY = 0.01f * floorHeight;
+      const float rlen = max(hypotf(rightVec.x, rightVec.z), 0.001f);
+      const float rx = rightVec.x / rlen, rz = rightVec.z / rlen;
+      const float sideOffset = max(0.72f, 0.90f * sc);
+
+      std::vector<ArcadeEnvironment::HoverBillboard> billboards;
+      ArcadeEnvironment::HoverBillboard sideBB;
+      sideBB.position = { wx + rx * sideOffset, floorY + clamp(1.38f * sc, 1.05f, 1.65f), wz + rz * sideOffset };
+      sideBB.width = 0.88f;
+      sideBB.height = 0.24f;
+      sideBB.cyanBorder = true;
+      sideBB.title = "PLAY MODE - PRESS X TO EXIT";
+      sideBB.line1 = "TRIGGERS: FLIPPERS  |  GRIPS: MAGNA / LUT";
+      sideBB.line2 = "L-STICK: NUDGE  |  R-STICK: PLUNGER  |  A: START  B: COIN";
+      billboards.push_back(std::move(sideBB));
+      s_arcadeEnv.RenderHoverBillboards(renderer, m_player->m_vrDevice->GetWorldHeadPosition(), billboards);
    }
 
    if (s_instances.empty())
@@ -2356,8 +2551,8 @@ void HologramRoom::Update()
       }
    }
 
-   // Show a subtle hint when pointing at a hologram in browse mode
-   if (m_state == State::Idle && m_player && m_player->m_liveUI && !m_player->m_liveUI->IsOpened())
+   // Show a subtle top-of-FOV hint when pointing at a hologram only if floating help billboards are turned off
+   if (!s_showHelpBillboards.load() && m_state == State::Idle && m_player && m_player->m_liveUI && !m_player->m_liveUI->IsOpened())
    {
       string pointed;
       {
@@ -2420,15 +2615,25 @@ void HologramRoom::Update()
          m_source = nullptr;
          m_cover = Cover();
          m_state = State::Idle;
+         bool inHolodeck = false;
          if (m_success)
          {
             // Copies which are already in the room keep the previous recording: it is replaced the next time one is added
             const std::lock_guard lock(s_mutex);
+            inHolodeck = s_activeRoom.has_value();
             for (const Instance& instance : s_instances)
                if (instance.model->path == m_builtPath)
                   instance.model->path.clear();
          }
-         Notify(m_success ? "Hologram ready: add it with Holograms in the menu"s : "The hologram could not be made"s, 6000);
+         if (m_success && inHolodeck)
+         {
+            SaveActiveRoom();
+            Notify("Hologram saved — this table is now saved in your Holodeck"s, 5000);
+         }
+         else
+         {
+            Notify(m_success ? "Hologram ready: add it with Holograms in the menu"s : "The hologram could not be made"s, 6000);
+         }
       }
       break;
    }

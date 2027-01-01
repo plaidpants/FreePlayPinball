@@ -45,15 +45,15 @@ Manifest CreateDefaultManifest(const string& id, const string& name, const RoomT
    m.type = type;
    if (type == RoomType::MixedReality)
    {
-      m.maxMachines = 6;
-      m.maxPerSubRoom = 6;
+      m.maxMachines = 4;
+      m.maxPerSubRoom = 4;
       m.softWarningCount = 4;
    }
    else
    {
       m.maxMachines = 12;
-      m.maxPerSubRoom = 4;
-      m.softWarningCount = 8;
+      m.maxPerSubRoom = 12;
+      m.softWarningCount = 12;
    }
    return m;
 }
@@ -124,9 +124,9 @@ std::optional<Manifest> LoadRoom(const string& id)
       m.id = j.value("id", id);
       m.type = StringToType(j.value("type", "mr"s));
       m.name = j.value("name", m.IsMixedReality() ? "Mixed Reality Room"s : "Virtual Arcade"s);
-      m.maxMachines = j.value("maxMachines", m.IsMixedReality() ? 6 : 12);
-      m.maxPerSubRoom = j.value("maxPerSubRoom", m.IsMixedReality() ? 6 : 4);
-      m.softWarningCount = j.value("softWarningCount", m.IsMixedReality() ? 4 : 8);
+      m.maxMachines = m.IsMixedReality() ? 4 : 12;
+      m.maxPerSubRoom = m.maxMachines;
+      m.softWarningCount = m.maxMachines;
       m.anchorUuid = j.value("anchorUuid", ""s);
       if (j.contains("machines") && j["machines"].is_array())
       {
