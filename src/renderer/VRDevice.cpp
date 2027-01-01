@@ -136,6 +136,15 @@ VRDevice::VRDevice(const Settings& settings)
       m_tablePos.z = settings.GetPlayerVR_TableZ();
       m_tablePitch = settings.GetPlayerVR_TablePitch();
       m_tableYaw = settings.GetPlayerVR_TableYaw();
+      // Recover if global standalone settings were previously polluted by a far-away Virtual Arcade Holodeck coordinate (>2m from origin)
+      if (hypotf(m_tablePos.x, m_tablePos.y) > 200.f)
+      {
+         m_orientation = Settings::GetPlayerVR_Orientation_Default();
+         m_tablePos.x = Settings::GetPlayerVR_TableX_Default();
+         m_tablePos.y = Settings::GetPlayerVR_TableY_Default();
+         m_tableYaw = Settings::GetPlayerVR_TableYaw_Default();
+         m_tablePitch = Settings::GetPlayerVR_TablePitch_Default();
+      }
 
    #if defined(ENABLE_XR)
       // Relative scale factor and positioning
@@ -2818,6 +2827,12 @@ void VRDevice::PlaceAtHologram(const VRTableGrab::Placement& placement, const Pi
 
 void VRDevice::SaveVRSettings(Settings& settings) const
 {
+   #if defined(ENABLE_XR)
+   // Holodeck machine poses are saved in the Holodeck manifest JSON, not global standalone VR table settings.
+   // Saving Holodeck coordinates (e.g. several meters away in an Arcade wing) here would push standalone tables far away.
+   if (HologramRoom::GetActiveRoom().has_value())
+      return;
+   #endif
    settings.SetPlayerVR_Orientation(m_orientation, false);
    settings.SetPlayerVR_TableX(m_tablePos.x, false);
    settings.SetPlayerVR_TableY(m_tablePos.y, false);
