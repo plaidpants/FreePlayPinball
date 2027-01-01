@@ -235,6 +235,8 @@ public:
       {
          if (!m_nearActiveTable.load())
             return true; // Must be near the front of the active table to enter Play Mode
+         m_viewAdjustMode = ViewAdjustMode::None;
+         m_grabEnabled = false;
          m_walkModeOverride = false;
          return false;
       }

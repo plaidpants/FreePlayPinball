@@ -2293,7 +2293,7 @@ void VRDevice::UpdateTableGrab()
       if (activeRoom.has_value())
          m_walkModeOverride = true;
    }
-   const bool inPlayZone = !isRoomMode && !m_walkModeOverride.load() && nearActiveTable;
+   const bool inPlayZone = !isRoomMode && !m_grabEnabled && !m_walkModeOverride.load() && nearActiveTable;
    m_inPlayZone = inPlayZone;
 
    // Update 3D spatialized audio frame for active table (playfield + left/right backbox speakers)
@@ -2399,7 +2399,8 @@ void VRDevice::UpdateTableGrab()
    // Changing the size means that the table does not have to fit a real lockbar anymore
    if (hands[0].holding && hands[1].holding && m_fitLockbar)
       SetTableScale(m_scale);
-   const VRTableGrab::Table geometry { 0.5f * VPUTOCM(table->m_bottom - 3.f * table->m_top), LockbarToPlayfield, m_fitLockbar ? m_lockbarHeight : GetStandingLockbarHeight(1.f), m_fitLockbar, m_floorKnown, GetFloorHeight() };
+   const bool allowBelowFloor = !HologramRoom::GetActiveRoom().has_value();
+   const VRTableGrab::Table geometry { 0.5f * VPUTOCM(table->m_bottom - 3.f * table->m_top), LockbarToPlayfield, m_fitLockbar ? m_lockbarHeight : GetStandingLockbarHeight(1.f), m_fitLockbar, m_floorKnown, GetFloorHeight(), allowBelowFloor };
    VRTableGrab::Placement placement { m_orientation, m_tableYaw, m_tablePitch, m_tablePos.x, m_tablePos.y, m_tablePos.z + GetFloorHeight() + GetStandingLockbarHeight(scale), scale };
    if (!m_tableGrab.Update(hands, geometry, placement))
       return;
@@ -2606,28 +2607,35 @@ void VRDevice::UpdateArcadeLocomotion(const bool allowed, const XrPosef& rawHead
       }
    }
 
-   // While carrying a machine with Right Grip, Right Stick X rotates (full 360) and Right Stick Y tilts front-to-back
+   // While carrying a machine with Right Grip in the Virtual Arcade:
+   // Right Stick X turns the player (carrying the machine around corners with you), Right Stick Y tilts front-to-back.
    if (carryingMachine)
    {
       m_teleportAiming = false;
-      m_snapTurnLatch = false;
       {
          const std::lock_guard lock(m_teleportMutex);
          m_teleportArcActive = false;
       }
-      if (fabsf(rightX) > 0.20f)
+      float deltaYaw = 0.f;
+      if (m_locomotionTurnMode.load() == LocomotionTurnMode::Snap)
       {
-         const float deltaDeg = -rightX * 90.f * dt;
-         if (holdingHologram)
-            HologramRoom::AddHeldYawOffset(deltaDeg);
-         else if (holdingActiveTable)
+         if (!m_snapTurnLatch && fabsf(rightX) > 0.65f)
          {
-            m_tableGrab.AddYawOffset(deltaDeg);
-            m_tableYaw = std::remainder(m_tableYaw + deltaDeg, 360.f);
-            m_worldDirty = true;
+            deltaYaw = (rightX > 0.f) ? -ANGTORAD(45.f) : ANGTORAD(45.f);
+            m_snapTurnLatch = true;
+         }
+         else if (m_snapTurnLatch && fabsf(rightX) < 0.35f)
+         {
+            m_snapTurnLatch = false;
          }
       }
-      if (fabsf(rightY) > 0.20f)
+      else if (fabsf(rightX) > 0.20f)
+      {
+         deltaYaw = -rightX * ANGTORAD(90.f) * dt;
+      }
+      pivotYaw(deltaYaw);
+
+      if (fabsf(rightY) > 0.25f)
       {
          const float deltaPitch = rightY * 25.f * dt;
          if (holdingHologram)
@@ -2761,6 +2769,10 @@ VRDevice::ViewAdjustMode VRDevice::ToggleViewAdjustMode(ViewAdjustMode mode)
 {
    m_viewAdjustMode = (m_viewAdjustMode == mode) ? ViewAdjustMode::None : mode;
    m_grabEnabled = m_viewAdjustMode != ViewAdjustMode::None;
+   #if defined(ENABLE_BGFX)
+   if (m_grabEnabled && HologramRoom::GetActiveRoom().has_value())
+      m_walkModeOverride = true;
+   #endif
    m_floorProbeRequested = true; // Under the new place of the table
    m_feetMeasureDelay = 1;
    if (m_xrInputHandler)

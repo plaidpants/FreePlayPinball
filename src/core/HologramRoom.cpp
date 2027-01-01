@@ -1478,12 +1478,15 @@ void HologramRoom::Render(Renderer* const renderer, const bool isLoading)
       handMarkers[1].position = rightPose.position;
       handMarkers[1].orientation[0] = rightPose.orientation.x; handMarkers[1].orientation[1] = rightPose.orientation.y;
       handMarkers[1].orientation[2] = rightPose.orientation.z; handMarkers[1].orientation[3] = rightPose.orientation.w;
-      s_arcadeEnv.RenderSelectionAndControllers(renderer, hasSelection, selCenter, selRadius, moveMode, handMarkers, true, floorHeight);
+      std::vector<ArcadeEnvironment::HoverBillboard> billboards;
+      const bool showHelp = !isLoading && s_showHelpBillboards.load();
+      const bool hasActiveTbl = !m_player->IsRoomMode() && m_player->m_ptable != nullptr;
+      s_arcadeEnv.RenderSelectionAndControllers(renderer, hasSelection, selCenter, selRadius, moveMode, handMarkers, true, floorHeight,
+         isArcade, hasActiveTbl, showHelp ? &billboards : nullptr);
 
-      // Hovering head-facing 3D instruction billboards over active machine & over selected hologram (wait until loading finishes)
-      if (!isLoading && s_showHelpBillboards.load())
+      // Hovering head-facing 3D instruction billboards over active machine, over selected hologram, & attached to controller buttons
+      if (showHelp)
       {
-         std::vector<ArcadeEnvironment::HoverBillboard> billboards;
          const float floorY = 0.01f * floorHeight;
          const Vertex3Ds headPos = m_player->m_vrDevice->GetWorldHeadPosition();
          if (!m_player->IsRoomMode() && m_player->m_ptable)
@@ -3071,7 +3074,11 @@ void HologramRoom::CapturePart(RecordedPart& recorded)
                lowOpacity = min(lowOpacity, recorded.alphas[i]);
                nVisible++;
             }
+         if (nVisible == 0)
+            return;
          opacity /= static_cast<float>(nVisible);
+         if (opacity <= 0.001f)
+            return;
          SetLook(target, material, image, primitive->m_d.m_useDepthMask, lowOpacity < 0.99f);
          if (target.ambient && unlit > 0.f) // This kind of part has no material, so it can't be partly lit by the room: mostly baked parts, which do not depend on it
          {

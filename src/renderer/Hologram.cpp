@@ -954,6 +954,13 @@ std::shared_ptr<Hologram> HologramBuilder::Build(HologramSource& source, const s
          for (size_t m = 0; m < meshes.size(); m++)
             if (source.parts[meshes[m].part].pass == pass && !meshes[m].details[detail].empty())
                group.meshes.push_back(m);
+         // Preserve VPX depth-bias ordering for overlapping coplanar opaque meshes (later indices win Z_LESSEQUAL)
+         std::ranges::stable_sort(group.meshes, [&](const size_t a, const size_t b)
+         {
+            const float oa = source.parts[meshes[a].part].order;
+            const float ob = source.parts[meshes[b].part].order;
+            return (std::isfinite(oa) ? oa : 0.f) > (std::isfinite(ob) ? ob : 0.f);
+         });
       }
       const size_t first = groups.size();
       std::vector<size_t> groupOf(sorted.size());

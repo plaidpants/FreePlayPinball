@@ -59,10 +59,7 @@ public:
       Vertex3Ds position { 0.f, 0.f, 0.f };
       float orientation[4] = { 0.f, 0.f, 0.f, 1.f };
    };
-   void RenderSelectionAndControllers(Renderer* renderer, bool hasSelection, const Vertex3Ds& selCenter, float selRadius,
-      bool moveMode, const HandMarker hands[2], bool showHands, float floorHeightCm);
-
-   // Hovering head-facing 3D instruction billboards over active / selected tables (hidden in Play Mode)
+   // Hovering head-facing 3D instruction billboards over active / selected tables & controller buttons
    struct HoverBillboard
    {
       Vertex3Ds position { 0.f, 0.f, 0.f }; // World/tracking meters (center of card)
@@ -73,6 +70,9 @@ public:
       std::string line2;
       bool cyanBorder = false;
    };
+   void RenderSelectionAndControllers(Renderer* renderer, bool hasSelection, const Vertex3Ds& selCenter, float selRadius,
+      bool moveMode, const HandMarker hands[2], bool showHands, float floorHeightCm,
+      bool isArcade = false, bool hasActiveTable = false, std::vector<HoverBillboard>* outControllerLabels = nullptr);
    void RenderHoverBillboards(Renderer* renderer, const Vertex3Ds& headPos, const std::vector<HoverBillboard>& billboards);
 
 private:
@@ -97,6 +97,6 @@ private:
       std::shared_ptr<BaseTexture> tex;
       std::shared_ptr<MeshBuffer> mesh;
    };
-   BillboardSlot m_billboardSlots[3];
+   BillboardSlot m_billboardSlots[12];
    void* m_builtForDevice = nullptr;
 };

@@ -37,6 +37,7 @@ public:
       bool fixedHeight = false; // Lockbar height does not depend on the scale
       bool hasFloor = false; // Height of the floor is known
       float floor = 0.f; // Height of the floor (cm)
+      bool allowBelowFloor = false; // Allow lowering below the floor (e.g. seated play outside Holodecks)
    };
    static constexpr float MinScale = 0.2f, MaxScale = 2.f;
 
@@ -108,10 +109,22 @@ public:
       placement.y = local.y - table.lockbarOffset - table.pivot * scale;
       placement.scale = scale;
       placement.height = to.z + ratio * (m_start.height - from.z);
-      // Snap to the floor, and never go through it
+      // Snap to the floor; allow lowering below the floor when enabled (e.g. seated play outside Holodecks)
       const float standing = table.floor + (table.fixedHeight ? table.lockbarHeight : table.lockbarHeight * scale);
-      if (table.hasFloor && placement.height < standing + 7.f)
-         placement.height = standing;
+      if (table.hasFloor)
+      {
+         if (table.allowBelowFloor)
+         {
+            if (std::fabs(placement.height - standing) < 7.f)
+               placement.height = standing;
+            else if (placement.height < standing - 60.f)
+               placement.height = standing - 60.f;
+         }
+         else if (placement.height < standing + 7.f)
+         {
+            placement.height = standing;
+         }
+      }
       return true;
    }
 

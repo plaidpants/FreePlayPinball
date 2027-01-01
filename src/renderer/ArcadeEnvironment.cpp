@@ -14,6 +14,7 @@
 #include "renderer/Texture.h"
 
 #include <cmath>
+#include <cstring>
 
 namespace
 {
@@ -326,20 +327,26 @@ void ArcadeEnvironment::BuildTextures()
          m_wallTex->SetIsOpaque(true);
    }
 
-   // 3. Neon trim palette (64x16: 4 horizontal color bands: cyan, magenta, gold, green)
+   // 3. Neon trim palette (64x16: top rows y<13 = 4 neon bands cyan/magenta/gold/green; bottom rows y>=13 = Quest controller hardware colors)
    if (!m_neonTex)
    {
       constexpr int W = 64, H = 16;
       vector<uint32_t> px(static_cast<size_t>(W) * H);
-      const uint32_t cols[4] = {
-         PackRGBA(0, 235, 255),   // Band 0: Electric Cyan (Room 0)
-         PackRGBA(255, 35, 190),  // Band 1: Hot Magenta (Room 1)
-         PackRGBA(255, 190, 25),  // Band 2: Arcade Gold (Room 2)
-         PackRGBA(60, 255, 140)   // Band 3: Teleport valid / accent
+      const uint32_t neonCols[4] = {
+         PackRGBA(0, 235, 255),   // Band 0 (u=0.125, v=0.25): Electric Cyan
+         PackRGBA(255, 35, 190),  // Band 1 (u=0.375, v=0.25): Hot Magenta
+         PackRGBA(255, 190, 25),  // Band 2 (u=0.625, v=0.25): Arcade Gold
+         PackRGBA(60, 255, 140)   // Band 3 (u=0.875, v=0.25): Emerald Green
+      };
+      const uint32_t ctrlCols[4] = {
+         PackRGBA(145, 150, 160), // Band 0 (u=0.125, v=0.92): Quest Touch Plus off-white shell
+         PackRGBA(22, 25, 32),    // Band 1 (u=0.375, v=0.92): Dark charcoal faceplate & handle accent
+         PackRGBA(55, 60, 72),    // Band 2 (u=0.625, v=0.92): Mid-slate thumbstick / trigger / grip
+         PackRGBA(195, 202, 212)  // Band 3 (u=0.875, v=0.92): Light silver button cap
       };
       for (int y = 0; y < H; y++)
          for (int x = 0; x < W; x++)
-            px[static_cast<size_t>(y) * W + x] = cols[clamp(x / 16, 0, 3)];
+            px[static_cast<size_t>(y) * W + x] = (y >= 13 ? ctrlCols : neonCols)[clamp(x / 16, 0, 3)];
       BaseTexture::Update(m_neonTex, W, H, BaseTexture::SRGBA, px.data());
       if (m_neonTex)
          m_neonTex->SetIsOpaque(true);
@@ -822,7 +829,8 @@ void ArcadeEnvironment::RenderTeleportArc(Renderer* const renderer, const Vertex
 }
 
 void ArcadeEnvironment::RenderSelectionAndControllers(Renderer* const renderer, const bool hasSelection, const Vertex3Ds& selCenter, const float selRadius,
-   const bool moveMode, const HandMarker hands[2], const bool showHands, const float floorHeightCm)
+   const bool moveMode, const HandMarker hands[2], const bool showHands, const float floorHeightCm,
+   const bool isArcade, const bool hasActiveTable, std::vector<HoverBillboard>* const outControllerLabels)
 {
    if (!hasSelection && !showHands)
       return;
@@ -856,11 +864,14 @@ void ArcadeEnvironment::RenderSelectionAndControllers(Renderer* const renderer, 
 
    if (showHands)
    {
-      // Compact 3D controller markers (handle + glowing neon pointer tip) so hands are visible in Browse/Walk/Move mode
+      // Procedural Quest Touch Plus 3D controllers with distinct buttons (Thumbstick, X/Y, A/B, Menu, Trigger, Grip)
+      // plus leader lines & compact callout pills attached to the active buttons for the current mode.
       for (int h = 0; h < 2; h++)
       {
          if (!hands[h].tracked)
             continue;
+         const bool isRight = (h == 1);
+         const float side = isRight ? 1.f : -1.f; // +1 = outer right on right hand, -1 = outer left on left hand
          const Vertex3Ds& p = hands[h].position;
          const float* const q = hands[h].orientation;
          // Orthonormal basis from quaternion q
@@ -876,22 +887,158 @@ void ArcadeEnvironment::RenderSelectionAndControllers(Renderer* const renderer, 
                p.z + right.z * x + up.z * y + fwd.z * z
             };
          };
-         auto addBox = [&](const float x0, const float x1, const float y0, const float y1, const float z0, const float z1, const float u)
+         auto addBox = [&](const float x0, const float x1, const float y0, const float y1, const float z0, const float z1, const float u, const float v)
          {
             const Vertex3Ds c000 = pt(x0, y0, z0), c100 = pt(x1, y0, z0), c110 = pt(x1, y1, z0), c010 = pt(x0, y1, z0);
             const Vertex3Ds c001 = pt(x0, y0, z1), c101 = pt(x1, y0, z1), c111 = pt(x1, y1, z1), c011 = pt(x0, y1, z1);
-            mb.AddQuad(c000, c100, c110, c010, { 0.f, 0.f, -1.f }, u, 0.25f, u, 0.75f);
-            mb.AddQuad(c101, c001, c011, c111, { 0.f, 0.f,  1.f }, u, 0.25f, u, 0.75f);
-            mb.AddQuad(c001, c000, c010, c011, { -1.f, 0.f, 0.f }, u, 0.25f, u, 0.75f);
-            mb.AddQuad(c100, c101, c111, c110, {  1.f, 0.f, 0.f }, u, 0.25f, u, 0.75f);
-            mb.AddQuad(c010, c110, c111, c011, { 0.f,  1.f, 0.f }, u, 0.25f, u, 0.75f);
-            mb.AddQuad(c001, c101, c100, c000, { 0.f, -1.f, 0.f }, u, 0.25f, u, 0.75f);
+            mb.AddQuad(c000, c100, c110, c010, { 0.f, 0.f, -1.f }, u, v, u, v);
+            mb.AddQuad(c101, c001, c011, c111, { 0.f, 0.f,  1.f }, u, v, u, v);
+            mb.AddQuad(c001, c000, c010, c011, { -1.f, 0.f, 0.f }, u, v, u, v);
+            mb.AddQuad(c100, c101, c111, c110, {  1.f, 0.f, 0.f }, u, v, u, v);
+            mb.AddQuad(c010, c110, c111, c011, { 0.f,  1.f, 0.f }, u, v, u, v);
+            mb.AddQuad(c001, c101, c100, c000, { 0.f, -1.f, 0.f }, u, v, u, v);
          };
-         const float bodyU = 0.875f; // Deep purple controller body
-         const float tipU = (h == 1) ? 0.125f : 0.375f; // Cyan tip on right hand, magenta on left hand
-         // Controller body + forward-pointing tip
-         addBox(-0.020f, 0.020f, -0.020f, 0.020f, -0.065f, 0.035f, bodyU);
-         addBox(-0.011f, 0.011f, -0.011f, 0.011f,  0.035f, 0.085f, tipU);
+         // Vertical cylinder/disc helper in controller local space (along +up)
+         auto addCylY = [&](const float cx, const float cz, const float y0, const float y1, const float rx, const float rz, const int segs, const float u, const float v)
+         {
+            const Vertex3Ds topC = pt(cx, y1, cz);
+            const Vertex3Ds botC = pt(cx, y0, cz);
+            for (int i = 0; i < segs; i++)
+            {
+               const float a0 = static_cast<float>(i) / segs * (2.f * 3.14159265f);
+               const float a1 = static_cast<float>(i + 1) / segs * (2.f * 3.14159265f);
+               const float x0 = cx + cosf(a0) * rx, z0 = cz + sinf(a0) * rz;
+               const float x1 = cx + cosf(a1) * rx, z1 = cz + sinf(a1) * rz;
+               const Vertex3Ds b0 = pt(x0, y0, z0), b1 = pt(x1, y0, z1);
+               const Vertex3Ds t0 = pt(x0, y1, z0), t1 = pt(x1, y1, z1);
+               mb.AddQuad(b0, b1, t1, t0, { cosf(a0), 0.f, sinf(a0) }, u, v, u, v);
+               mb.AddQuad(topC, t0, t1, topC, { 0.f, 1.f, 0.f }, u, v, u, v);
+               mb.AddQuad(botC, b1, b0, botC, { 0.f, -1.f, 0.f }, u, v, u, v);
+            }
+         };
+         // Thin glowing 3D leader line from a button to its callout pill
+         auto addLeader = [&](const Vertex3Ds& a, const Vertex3Ds& b, const float u)
+         {
+            constexpr float r = 0.0014f;
+            const Vertex3Ds d { b.x - a.x, b.y - a.y, b.z - a.z };
+            const float len = max(sqrtf(d.x * d.x + d.y * d.y + d.z * d.z), 0.001f);
+            const Vertex3Ds n1 = (fabsf(d.y / len) < 0.9f)
+               ? Vertex3Ds { -d.z / len * r, 0.f, d.x / len * r }
+               : Vertex3Ds { r, 0.f, 0.f };
+            const Vertex3Ds n2 { 0.f, r, 0.f };
+            mb.AddQuad(
+               { a.x - n1.x, a.y - n1.y, a.z - n1.z }, { a.x + n1.x, a.y + n1.y, a.z + n1.z },
+               { b.x + n1.x, b.y + n1.y, b.z + n1.z }, { b.x - n1.x, b.y - n1.y, b.z - n1.z },
+               { 0.f, 1.f, 0.f }, u, 0.25f, u, 0.25f);
+            mb.AddQuad(
+               { a.x - n2.x, a.y - n2.y, a.z - n2.z }, { a.x + n2.x, a.y + n2.y, a.z + n2.z },
+               { b.x + n2.x, b.y + n2.y, b.z + n2.z }, { b.x - n2.x, b.y - n2.y, b.z - n2.z },
+               { 1.f, 0.f, 0.f }, u, 0.25f, u, 0.25f);
+         };
+
+         // Hardware palette UVs (bottom row v=0.92) & neon highlight UVs (top row v=0.25)
+         constexpr float uShell = 0.125f, uFace = 0.375f, uSlate = 0.625f, uCap = 0.875f, vHW = 0.92f;
+         constexpr float uCyan = 0.125f, uGold = 0.625f, vNeon = 0.25f;
+
+         // 1. Ergonomic off-white Quest 3/3S handle (tapered segments running down & back)
+         addBox(-0.017f, 0.017f, -0.022f,  0.008f, -0.028f,  0.026f, uShell, vHW); // Upper neck
+         addBox(-0.016f, 0.016f, -0.058f, -0.018f, -0.044f, -0.002f, uShell, vHW); // Mid grip
+         addBox(-0.014f, 0.014f, -0.092f, -0.054f, -0.060f, -0.020f, uShell, vHW); // Lower grip
+
+         // 2. Oval dark charcoal Touch Plus faceplate + off-white outer rim
+         addCylY(0.f, 0.008f, 0.005f, 0.012f, 0.032f, 0.038f, 16, uShell, vHW);
+         addCylY(0.f, 0.008f, 0.011f, 0.014f, 0.028f, 0.034f, 16, uFace, vHW);
+
+         // 3. Index Trigger (front curved dark paddle)
+         const bool trigHighlighted = isRight && !moveMode;
+         addBox(-0.008f, 0.008f, -0.030f, -0.006f, 0.026f, 0.044f, trigHighlighted ? uGold : uSlate, trigHighlighted ? vNeon : vHW);
+         addBox(-0.007f, 0.007f, -0.036f, -0.022f, 0.036f, 0.050f, trigHighlighted ? uGold : uSlate, trigHighlighted ? vNeon : vHW);
+
+         // 4. Inner Side Grip button (on the inner face of the handle: +X on Left hand, -X on Right hand)
+         const float gripX0 = isRight ? -0.021f : 0.014f;
+         const float gripX1 = isRight ? -0.014f : 0.021f;
+         const bool gripHighlighted = moveMode;
+         addBox(gripX0, gripX1, -0.048f, -0.022f, -0.024f, -0.004f,
+            gripHighlighted ? (isRight ? uCyan : uGold) : uSlate, gripHighlighted ? vNeon : vHW);
+
+         // 5. Thumbstick (outer-front of faceplate: -X on Left, +X on Right)
+         const float stickX = side * 0.010f;
+         const float stickZ = 0.016f;
+         const bool stickHighlighted = isArcade || (isRight && moveMode);
+         addCylY(stickX, stickZ, 0.013f, 0.022f, 0.0045f, 0.0045f, 10, uSlate, vHW); // Stem
+         addCylY(stickX, stickZ, 0.021f, 0.025f, 0.0095f, 0.0095f, 12,
+            stickHighlighted ? (moveMode && isRight ? uGold : uCyan) : uCap, stickHighlighted ? vNeon : vHW); // Cap rim
+         addCylY(stickX, stickZ, 0.0245f, 0.0255f, 0.0068f, 0.0068f, 10, uFace, vHW); // Concave center
+
+         // 6. Top face button (Y on Left, B on Right) & Bottom face button (X on Left, A on Right)
+         const float btnTopX = -side * 0.011f, btnTopZ = 0.016f;
+         const float btnBotX = -side * 0.008f, btnBotZ = -0.001f;
+         const bool yHighlighted = !isRight; // Y toggles Move Mode
+         const bool xHighlighted = !isRight && !moveMode && hasActiveTable; // X enters Play Mode
+         addCylY(btnTopX, btnTopZ, 0.013f, 0.0185f, 0.0052f, 0.0052f, 10,
+            yHighlighted ? (moveMode ? uCyan : uGold) : uCap, yHighlighted ? vNeon : vHW);
+         addCylY(btnBotX, btnBotZ, 0.013f, 0.0185f, 0.0052f, 0.0052f, 10,
+            xHighlighted ? uCyan : uCap, xHighlighted ? vNeon : vHW);
+
+         // 7. Menu / Meta recessed button (outer-back of faceplate)
+         addCylY(side * 0.011f, -0.009f, 0.013f, 0.016f, 0.0042f, 0.0042f, 8, uSlate, vHW);
+
+         // 8. Attached button help callouts (leader line from actual button -> compact pill label)
+         if (outControllerLabels)
+         {
+            auto addCallout = [&](const Vertex3Ds& btnPos, const Vertex3Ds& labelOffset, const char* text, const bool cyan)
+            {
+               const Vertex3Ds labelPos { btnPos.x + labelOffset.x, btnPos.y + labelOffset.y, btnPos.z + labelOffset.z };
+               addLeader(btnPos, labelPos, cyan ? uCyan : uGold);
+               HoverBillboard pill;
+               pill.position = labelPos;
+               pill.width = clamp(0.036f + 0.0072f * static_cast<float>(std::strlen(text)), 0.075f, 0.165f);
+               pill.height = 0.026f;
+               pill.title = text;
+               pill.cyanBorder = cyan;
+               outControllerLabels->push_back(std::move(pill));
+            };
+
+            const Vertex3Ds stickPos = pt(stickX, 0.026f, stickZ);
+            const Vertex3Ds btnTopPos = pt(btnTopX, 0.019f, btnTopZ);
+            const Vertex3Ds btnBotPos = pt(btnBotX, 0.019f, btnBotZ);
+            const Vertex3Ds trigPos = pt(0.f, -0.030f, 0.050f);
+            const Vertex3Ds gripPos = pt(isRight ? -0.021f : 0.021f, -0.035f, -0.014f);
+
+            if (!isRight) // Left controller
+            {
+               if (moveMode)
+               {
+                  addCallout(btnTopPos, { right.x * 0.055f + up.x * 0.048f, right.y * 0.055f + up.y * 0.048f, right.z * 0.055f + up.z * 0.048f }, "Y: DONE", true);
+                  addCallout(gripPos,   { right.x * 0.075f - up.x * 0.010f, right.y * 0.075f - up.y * 0.010f, right.z * 0.075f - up.z * 0.010f }, "GRIP: 2-HAND SCALE", false);
+                  if (isArcade)
+                     addCallout(stickPos, { -right.x * 0.065f + up.x * 0.042f, -right.y * 0.065f + up.y * 0.042f, -right.z * 0.065f + up.z * 0.042f }, "STICK: CARRY", true);
+               }
+               else
+               {
+                  addCallout(btnTopPos, { right.x * 0.060f + up.x * 0.048f, right.y * 0.060f + up.y * 0.048f, right.z * 0.060f + up.z * 0.048f }, "Y: MOVE", false);
+                  if (hasActiveTable)
+                     addCallout(btnBotPos, { right.x * 0.068f + up.x * 0.012f, right.y * 0.068f + up.y * 0.012f, right.z * 0.068f + up.z * 0.012f }, "X: PLAY", true);
+                  if (isArcade)
+                     addCallout(stickPos, { -right.x * 0.062f + up.x * 0.042f, -right.y * 0.062f + up.y * 0.042f, -right.z * 0.062f + up.z * 0.042f }, "STICK: WALK", true);
+               }
+            }
+            else // Right controller
+            {
+               if (moveMode)
+               {
+                  addCallout(gripPos,  { -right.x * 0.072f - up.x * 0.010f, -right.y * 0.072f - up.y * 0.010f, -right.z * 0.072f - up.z * 0.010f }, "GRIP: MOVE", true);
+                  addCallout(stickPos, { right.x * 0.070f + up.x * 0.046f, right.y * 0.070f + up.y * 0.046f, right.z * 0.070f + up.z * 0.046f },
+                     isArcade ? "STICK: TURN/TILT" : "STICK: ROTATE/TILT", false);
+               }
+               else
+               {
+                  addCallout(trigPos,  { fwd.x * 0.042f + up.x * 0.025f, fwd.y * 0.042f + up.y * 0.025f, fwd.z * 0.042f + up.z * 0.025f }, "TRIGGER: ACTIVATE", false);
+                  if (isArcade)
+                     addCallout(stickPos, { right.x * 0.072f + up.x * 0.046f, right.y * 0.072f + up.y * 0.046f, right.z * 0.072f + up.z * 0.046f }, "STICK: TELEPORT", true);
+               }
+            }
+         }
       }
    }
 
@@ -909,7 +1056,7 @@ void ArcadeEnvironment::RenderSelectionAndControllers(Renderer* const renderer, 
    rd->SetRenderState(RenderState::ZENABLE, RenderState::RS_TRUE);
    rd->SetRenderState(RenderState::ZWRITEENABLE, RenderState::RS_TRUE);
    shader->SetTechnique(ShaderTechnique::unshaded_with_texture);
-   shader->SetVector(ShaderUniform::staticColor_Alpha, 1.8f, 1.8f, 1.8f, 1.f);
+   shader->SetVector(ShaderUniform::staticColor_Alpha, 1.35f, 1.35f, 1.35f, 1.f);
    shader->SetTexture(ShaderUniform::tex_base_color, m_neonTex.get(), false, SamplerFilter::SF_BILINEAR, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP);
    static constexpr Vertex3Ds zero { 0.f, 0.f, 0.f };
    rd->DrawMesh(shader, false, zero, -5000.f, m_pointerMesh, RenderDevice::TRIANGLELIST, 0, m_pointerMesh->m_ib->m_count);
@@ -1084,10 +1231,14 @@ void ArcadeEnvironment::RenderHoverBillboards(Renderer* const renderer, const Ve
                px[y * W + x] = onEdge ? border : bg;
             }
          }
-         // Subtle divider under title
-         for (int y = 66; y < 69; y++)
-            for (int x = 36; x < W - 36; x++)
-               px[y * W + x] = divider;
+         const bool isPill = bb.line1.empty() && bb.line2.empty();
+         if (!isPill)
+         {
+            // Subtle divider under title
+            for (int y = 66; y < 69; y++)
+               for (int x = 36; x < W - 36; x++)
+                  px[y * W + x] = divider;
+         }
 
          // Fit text scale automatically if a line is long
          auto fitScale = [](const std::string& s, const int maxScale)
@@ -1100,10 +1251,19 @@ void ArcadeEnvironment::RenderHoverBillboards(Renderer* const renderer, const Ve
                sc--;
             return sc;
          };
-         DrawCenteredText(px, W, H, bb.title, 22, fitScale(bb.title, 4), titleCol);
-         DrawCenteredText(px, W, H, bb.line1, bb.line2.empty() ? 108 : 88, fitScale(bb.line1, 3), line1Col);
-         if (!bb.line2.empty())
-            DrawCenteredText(px, W, H, bb.line2, 134, fitScale(bb.line2, 3), line2Col);
+         if (isPill)
+         {
+            const int sc = fitScale(bb.title, 10);
+            const int y0 = max(12, (H - 7 * sc) / 2);
+            DrawCenteredText(px, W, H, bb.title, y0, sc, titleCol);
+         }
+         else
+         {
+            DrawCenteredText(px, W, H, bb.title, 22, fitScale(bb.title, 4), titleCol);
+            DrawCenteredText(px, W, H, bb.line1, bb.line2.empty() ? 108 : 88, fitScale(bb.line1, 3), line1Col);
+            if (!bb.line2.empty())
+               DrawCenteredText(px, W, H, bb.line2, 134, fitScale(bb.line2, 3), line2Col);
+         }
 
          BaseTexture::Update(slot.tex, W, H, BaseTexture::SRGBA, px.data());
          if (slot.tex)
@@ -1112,22 +1272,45 @@ void ArcadeEnvironment::RenderHoverBillboards(Renderer* const renderer, const Ve
       if (!slot.tex)
          continue;
 
-      // Upright cylindrical billboard facing the headset in XZ
-      float fx = headPos.x - bb.position.x;
-      float fz = headPos.z - bb.position.z;
-      const float flen = max(hypotf(fx, fz), 0.001f);
-      fx /= flen;
-      fz /= flen;
-      const float rx = fz, rz = -fx;
+      const bool isPill = bb.line1.empty() && bb.line2.empty();
       const float halfW = 0.5f * bb.width;
       const float halfH = 0.5f * bb.height;
-      const Vertex3Ds tl { bb.position.x - rx * halfW, bb.position.y + halfH, bb.position.z - rz * halfW };
-      const Vertex3Ds tr { bb.position.x + rx * halfW, bb.position.y + halfH, bb.position.z + rz * halfW };
-      const Vertex3Ds br { bb.position.x + rx * halfW, bb.position.y - halfH, bb.position.z + rz * halfW };
-      const Vertex3Ds bl { bb.position.x - rx * halfW, bb.position.y - halfH, bb.position.z - rz * halfW };
+      Vertex3Ds tl, tr, br, bl, norm;
+      if (isPill)
+      {
+         // Full spherical billboard so controller button callouts face the user even when looking down at hands
+         Vertex3Ds f { headPos.x - bb.position.x, headPos.y - bb.position.y, headPos.z - bb.position.z };
+         const float flen = max(sqrtf(f.x * f.x + f.y * f.y + f.z * f.z), 0.001f);
+         f.x /= flen; f.y /= flen; f.z /= flen;
+         Vertex3Ds r { f.z, 0.f, -f.x };
+         const float rlen = hypotf(r.x, r.z);
+         if (rlen > 0.001f) { r.x /= rlen; r.z /= rlen; } else { r = { 1.f, 0.f, 0.f }; }
+         // u = cross(r, f)
+         const Vertex3Ds u { r.y * f.z - r.z * f.y, r.z * f.x - r.x * f.z, r.x * f.y - r.y * f.x };
+         tl = { bb.position.x - r.x * halfW + u.x * halfH, bb.position.y - r.y * halfW + u.y * halfH, bb.position.z - r.z * halfW + u.z * halfH };
+         tr = { bb.position.x + r.x * halfW + u.x * halfH, bb.position.y + r.y * halfW + u.y * halfH, bb.position.z + r.z * halfW + u.z * halfH };
+         br = { bb.position.x + r.x * halfW - u.x * halfH, bb.position.y + r.y * halfW - u.y * halfH, bb.position.z + r.z * halfW - u.z * halfH };
+         bl = { bb.position.x - r.x * halfW - u.x * halfH, bb.position.y - r.y * halfW - u.y * halfH, bb.position.z - r.z * halfW - u.z * halfH };
+         norm = f;
+      }
+      else
+      {
+         // Upright cylindrical billboard facing the headset in XZ
+         float fx = headPos.x - bb.position.x;
+         float fz = headPos.z - bb.position.z;
+         const float flen = max(hypotf(fx, fz), 0.001f);
+         fx /= flen;
+         fz /= flen;
+         const float rx = fz, rz = -fx;
+         tl = { bb.position.x - rx * halfW, bb.position.y + halfH, bb.position.z - rz * halfW };
+         tr = { bb.position.x + rx * halfW, bb.position.y + halfH, bb.position.z + rz * halfW };
+         br = { bb.position.x + rx * halfW, bb.position.y - halfH, bb.position.z + rz * halfW };
+         bl = { bb.position.x - rx * halfW, bb.position.y - halfH, bb.position.z - rz * halfW };
+         norm = { fx, 0.f, fz };
+      }
 
       MeshBuilder mb;
-      mb.AddQuad(tl, tr, br, bl, { fx, 0.f, fz }, 0.f, 0.f, 1.f, 1.f);
+      mb.AddQuad(tl, tr, br, bl, norm, 0.f, 0.f, 1.f, 1.f);
       slot.mesh = mb.Build(rd, "Arcade.Billboard"s);
       if (!slot.mesh)
          continue;

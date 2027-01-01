@@ -618,13 +618,16 @@ private:
          return;
 
       auto it = std::ranges::find(m_joysticks, joystick);
-      assert(it != m_joysticks.end());
+      if (it == m_joysticks.end())
+         return;
       SDL_CloseJoystick(*it);
       m_joysticks.erase(it);
 
-      uint16_t deviceId = m_joystickIds[id];
-      m_pininput.UnregisterDevice(deviceId);
-      m_joystickIds.erase(id);
+      if (const auto idIt = m_joystickIds.find(id); idIt != m_joystickIds.end())
+      {
+         m_pininput.UnregisterDevice(idIt->second);
+         m_joystickIds.erase(idIt);
+      }
    }
 
 #ifdef __ANDROID__
