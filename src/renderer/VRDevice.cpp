@@ -2254,11 +2254,10 @@ void VRDevice::UpdateTableGrab()
    const PinTable* const table = g_pplayer ? g_pplayer->m_ptable : nullptr;
    const float scale = ComputeScale();
 
-   // Proximity + in-front-of-machine check: gameplay inputs only apply when standing near & generally in front of the active machine
-   // and not explicitly in Walk Mode (toggled with Left X in Virtual Arcade).
-   // Accounts for tiny/miniature scales by keeping a comfortable minimum reach (~1.35 m front, ~0.95 m lateral).
-   bool inPlayZone = !isRoomMode && !m_walkModeOverride.load();
-   if (inPlayZone && table && m_uiHeadValid && HologramRoom::IsShown())
+   // Proximity + in-front-of-machine check: compute m_nearActiveTable every frame so Left X can refuse entering Play Mode from afar.
+   // Accounts for tiny/miniature scales by keeping a comfortable minimum reach (~1.15 m front, ~0.85 m lateral).
+   bool nearActiveTable = !isRoomMode;
+   if (!isRoomMode && table && m_uiHeadValid && HologramRoom::IsShown())
    {
       constexpr float vpuToMeters = static_cast<float>(0.0254 * 1.0625 / 50.);
       const Matrix3D toPlayfield = Matrix3D::MatrixInverse(m_pfWorld.m_toWorld);
@@ -2269,14 +2268,23 @@ void VRDevice::UpdateTableGrab()
       const float centerX = 0.5f * (table->m_left + table->m_right);
       const float dxMeters = (headPF.x - centerX) * vpuToMeters * scale;
       const float dyMeters = (headPF.y - table->m_bottom) * vpuToMeters * scale;
-      static bool wasInPlayZone = true;
-      const float margin = wasInPlayZone ? 0.15f : 0.f;
-      const float maxFront = max(1.35f, 1.85f * scale) + margin;
-      const float minFront = -0.40f * scale - margin;
-      const float maxSide = max(0.95f, 1.15f * scale) + margin;
-      inPlayZone = (dyMeters >= minFront && dyMeters <= maxFront && fabsf(dxMeters) <= maxSide);
-      wasInPlayZone = inPlayZone;
+      static bool wasNear = false;
+      const float margin = wasNear ? 0.15f : 0.f;
+      const float maxFront = max(1.15f, 1.35f * scale) + margin;
+      const float minFront = -0.35f * scale - margin;
+      const float maxSide = max(0.85f, 0.95f * scale) + margin;
+      nearActiveTable = (dyMeters >= minFront && dyMeters <= maxFront && fabsf(dxMeters) <= maxSide);
+      wasNear = nearActiveTable;
    }
+   m_nearActiveTable = nearActiveTable;
+   if (!nearActiveTable && !m_walkModeOverride.load())
+   {
+      // Never leave Play Mode armed when walking away from the table
+      const std::optional<PersistentRoom::Manifest> activeRoom = HologramRoom::GetActiveRoom();
+      if (activeRoom.has_value() && activeRoom->IsVirtualArcade())
+         m_walkModeOverride = true;
+   }
+   const bool inPlayZone = !isRoomMode && !m_walkModeOverride.load() && nearActiveTable;
    m_inPlayZone = inPlayZone;
 
    // Update 3D spatialized audio frame for active table (playfield + left/right backbox speakers)
@@ -2383,10 +2391,11 @@ void VRDevice::UpdateTableGrab()
    if (hands[0].holding && hands[1].holding && m_fitLockbar)
       SetTableScale(m_scale);
    const VRTableGrab::Table geometry { 0.5f * VPUTOCM(table->m_bottom - 3.f * table->m_top), LockbarToPlayfield, m_fitLockbar ? m_lockbarHeight : GetStandingLockbarHeight(1.f), m_fitLockbar, m_floorKnown, GetFloorHeight() };
-   VRTableGrab::Placement placement { m_orientation, m_tableYaw, m_tablePos.x, m_tablePos.y, m_tablePos.z + GetFloorHeight() + GetStandingLockbarHeight(scale), scale };
+   VRTableGrab::Placement placement { m_orientation, m_tableYaw, m_tablePitch, m_tablePos.x, m_tablePos.y, m_tablePos.z + GetFloorHeight() + GetStandingLockbarHeight(scale), scale };
    if (!m_tableGrab.Update(hands, geometry, placement))
       return;
    m_tableYaw = placement.yaw;
+   m_tablePitch = placement.pitch;
    m_tablePos.x = clamp(placement.x, -2500.f, 2500.f);
    m_tablePos.y = clamp(placement.y, -2500.f, 2500.f);
    if (!m_fitLockbar)
@@ -2550,7 +2559,7 @@ void VRDevice::UpdateArcadeLocomotion(const bool allowed, const XrPosef& rawHead
       }
    }
 
-   // While carrying a machine with Right Grip, Right Stick X rotates the held machine smoothly (no accidental teleport/turn)
+   // While carrying a machine with Right Grip, Right Stick X rotates (full 360) and Right Stick Y tilts front-to-back
    if (carryingMachine)
    {
       m_teleportAiming = false;
@@ -2566,11 +2575,20 @@ void VRDevice::UpdateArcadeLocomotion(const bool allowed, const XrPosef& rawHead
             HologramRoom::AddHeldYawOffset(deltaDeg);
          else if (holdingActiveTable)
          {
-            m_tableYaw += deltaDeg;
-            if (m_tableYaw > 180.f)
-               m_tableYaw -= 360.f;
-            else if (m_tableYaw < -180.f)
-               m_tableYaw += 360.f;
+            m_tableGrab.AddYawOffset(deltaDeg);
+            m_tableYaw = std::remainder(m_tableYaw + deltaDeg, 360.f);
+            m_worldDirty = true;
+         }
+      }
+      if (fabsf(rightY) > 0.20f)
+      {
+         const float deltaPitch = rightY * 25.f * dt;
+         if (holdingHologram)
+            HologramRoom::AddHeldPitchOffset(deltaPitch);
+         else if (holdingActiveTable)
+         {
+            m_tableGrab.AddPitchOffset(deltaPitch);
+            m_tablePitch = clamp(m_tablePitch + deltaPitch, -15.f, 15.f);
             m_worldDirty = true;
          }
       }
@@ -2742,7 +2760,7 @@ void VRDevice::PlaceAtHologram(const VRTableGrab::Placement& placement, const Pi
 {
    m_orientation = 0.f;
    m_tableYaw = placement.yaw;
-   m_tablePitch = 0.f;
+   m_tablePitch = clamp(placement.pitch, -15.f, 15.f);
    m_fitLockbar = false;
    m_tableScale = clamp(placement.scale, VRTableGrab::MinScale, VRTableGrab::MaxScale);
    const float scale = m_tableScale;

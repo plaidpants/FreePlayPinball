@@ -89,6 +89,16 @@ void HologramPage::BuildPage()
                m_player->m_liveUI->HideUI();
             }));
       }
+
+      const bool showHelp = HologramRoom::IsShowHelpBillboards();
+      AddItem(std::make_unique<InGameUIItem>(
+         std::format("Floating Help Text: {}", showHelp ? "On" : "Off"),
+         "Show or hide floating instruction cards above and beside tables when not playing"s,
+         [this]()
+         {
+            HologramRoom::SetShowHelpBillboards(!HologramRoom::IsShowHelpBillboards());
+            RequestRebuild();
+         }));
    }
    else
    {

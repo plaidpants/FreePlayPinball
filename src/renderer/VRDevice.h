@@ -229,9 +229,21 @@ public:
    LocomotionTurnMode GetLocomotionTurnMode() const { return m_locomotionTurnMode.load(); }
    void SetLocomotionTurnMode(LocomotionTurnMode mode) { m_locomotionTurnMode = mode; }
    void ResetLocomotion() { m_locomotionResetRequested = true; }
-   bool ToggleWalkMode() { const bool next = !m_walkModeOverride.load(); m_walkModeOverride = next; return next; }
+   bool ToggleWalkMode()
+   {
+      if (m_walkModeOverride.load())
+      {
+         if (!m_nearActiveTable.load())
+            return true; // Must be near the front of the active table to enter Play Mode
+         m_walkModeOverride = false;
+         return false;
+      }
+      m_walkModeOverride = true;
+      return true;
+   }
    bool IsWalkMode() const { return m_walkModeOverride.load(); }
    void SetWalkMode(bool walk) { m_walkModeOverride = walk; }
+   bool IsNearActiveTable() const { return m_nearActiveTable.load(); }
    bool IsInPlayZone() const { return m_inPlayZone; }
    Vertex3Ds GetWorldHeadPosition() const { return m_uiHead.m_position; }
    bool GetTeleportArc(Vertex3Ds& origin, Vertex3Ds& target, float& facingYawRad, bool& valid) const;
@@ -397,6 +409,7 @@ private:
    bool m_teleportValid = false;
    bool m_inPlayZone = false;
    std::atomic<bool> m_walkModeOverride = false;
+   std::atomic<bool> m_nearActiveTable = false;
    XrPosef ApplyLocomotion(const XrPosef& rawPose) const;
    void UpdateArcadeLocomotion(bool allowed, const XrPosef& rawHeadPose); // Render thread
    bool m_floorKnown = false; // Height 0 of the tracking space is the floor, as estimated by the headset

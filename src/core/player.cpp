@@ -1249,7 +1249,10 @@ Player::Player(PinTable *const table, const PlayMode playMode)
          reusedRenderDevice->ExitVRStandby();
       #endif
       #endif
-      ThreadPool pool(g_app->GetLogicalNumberOfProcessors());
+      const unsigned int nLoadThreads = (g_isMobile && HologramRoom::IsShown())
+         ? min(2u, static_cast<unsigned int>(g_app->GetLogicalNumberOfProcessors()))
+         : static_cast<unsigned int>(g_app->GetLogicalNumberOfProcessors());
+      ThreadPool pool(nLoadThreads);
       for (auto image : m_ptable->m_vimage)
          pool.enqueue(loadImage, image, false);
       while (pool.has_work_in_flight())
@@ -1267,10 +1270,6 @@ Player::Player(PinTable *const table, const PlayMode playMode)
       }
       pool.wait_until_empty();
       pool.wait_until_nothing_in_flight();
-      #if defined(ENABLE_XR) && defined(ENABLE_BGFX)
-      if (reusedRenderDevice != nullptr && IsVR())
-         reusedRenderDevice->EnterVRStandby();
-      #endif
       LockFrameMutex();
 
       // Due to multithreaded loading and pre-allocation, check if some images could not be loaded, and perform a retry since more memory is available now
@@ -1302,7 +1301,19 @@ Player::Player(PinTable *const table, const PlayMode playMode)
    if (m_vrDevice != nullptr && m_ptable->m_settings.GetPlayerVR_SimplifiedParts() != 0)
    {
       UpdateLoadingScreen("Simplifying detailed parts..."s);
+      #ifdef ENABLE_BGFX
+      if (reusedRenderDevice != nullptr && IsVR())
+         reusedRenderDevice->EnterVRStandby();
+      #endif
       Primitive::PrepareSimplifiedMeshes(m_ptable->GetParts());
+      #ifdef ENABLE_BGFX
+      if (reusedRenderDevice != nullptr && IsVR())
+      {
+         reusedRenderDevice->ExitVRStandby();
+         m_renderer->m_renderDevice->m_frameMutex.unlock();
+         LockFrameMutex();
+      }
+      #endif
    }
    #endif
    uint64_t lastVisualFrame = usec();
@@ -1322,6 +1333,12 @@ Player::Player(PinTable *const table, const PlayMode playMode)
          lastVisualFrame = usec();
       }
    }
+   // Flush the final batch of vertex/index buffers to BGFX before entering 72 Hz standby for script/PinMAME init
+   UpdateLoadingScreen("Starting Game Scripts..."s);
+   #if defined(ENABLE_XR) && defined(ENABLE_BGFX)
+   if (reusedRenderDevice != nullptr && IsVR())
+      reusedRenderDevice->EnterVRStandby();
+   #endif
 
    if (!IsEditorMode() && !IsRoomMode())
    {

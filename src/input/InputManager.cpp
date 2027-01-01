@@ -1084,10 +1084,19 @@ void InputManager::CreateInputActions()
          const std::optional<PersistentRoom::Manifest> activeRoom = HologramRoom::GetActiveRoom();
          if (!activeRoom.has_value() || !activeRoom->IsVirtualArcade())
             return;
+         const bool wasWalk = m_player->m_vrDevice->IsWalkMode();
          const bool walkMode = m_player->m_vrDevice->ToggleWalkMode();
-         m_vrViewAdjustNotificationId = m_player->m_liveUI->PushNotification(walkMode
-               ? "Walk Mode — Use sticks to move & turn, Trigger to activate a machine (X to play)"s
-               : "Play Mode — Sticks control nudge & plunger (X to walk)"s, 2500, m_vrViewAdjustNotificationId);
+         if (wasWalk && walkMode)
+         {
+            m_vrViewAdjustNotificationId = m_player->m_liveUI->PushNotification(
+               "Move closer in front of the active table to enter Play Mode"s, 2200, m_vrViewAdjustNotificationId);
+         }
+         else
+         {
+            m_vrViewAdjustNotificationId = m_player->m_liveUI->PushNotification(walkMode
+                  ? "Walk Mode — Use sticks to move & turn, Trigger to activate a machine (X to play)"s
+                  : "Play Mode — Sticks control nudge & plunger (X to walk)"s, 2500, m_vrViewAdjustNotificationId);
+         }
       }))->GetActionId();
    auto vrControllerCalibration = AddAction(std::make_unique<InputAction>(this, "VRControllerCalibration"s, "Align VR view using controllers"s, ""s,
       [this](InputAction& action, bool wasPressed, bool isPressed)

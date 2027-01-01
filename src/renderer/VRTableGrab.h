@@ -24,7 +24,7 @@ public:
    };
    struct Placement
    {
-      float orientation = 0.f, yaw = 0.f; // Degrees
+      float orientation = 0.f, yaw = 0.f, pitch = 0.f; // Degrees
       float x = 0.f, y = 0.f; // Table offset, see VRDevice::m_tablePos (cm)
       float height = 0.f; // Height of the lockbar above the origin of the tracking space (cm)
       float scale = 1.f;
@@ -39,6 +39,16 @@ public:
       float floor = 0.f; // Height of the floor (cm)
    };
    static constexpr float MinScale = 0.2f, MaxScale = 2.f;
+
+   void AddYawOffset(const float deltaYawDeg)
+   {
+      m_start.yaw = std::remainder(m_start.yaw + deltaYawDeg, 360.f);
+   }
+
+   void AddPitchOffset(const float deltaPitchDeg)
+   {
+      m_start.pitch = std::clamp(m_start.pitch + deltaPitchDeg, -15.f, 15.f);
+   }
 
    // Returns true if the placement was changed
    bool Update(const Hand hands[2], const Table& table, Placement& placement)
@@ -93,6 +103,7 @@ public:
       const Vec local = Rotate({ to.x + pivot.x, to.y + pivot.y, 0.f }, -ori);
       placement.orientation = m_start.orientation;
       placement.yaw = std::remainder(m_start.yaw + m_turn / DegToRad, 360.f);
+      placement.pitch = m_start.pitch;
       placement.x = -local.x;
       placement.y = local.y - table.lockbarOffset - table.pivot * scale;
       placement.scale = scale;

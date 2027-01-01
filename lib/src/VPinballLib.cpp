@@ -23,6 +23,9 @@
 #include <filesystem>
 #include <chrono>
 #include <thread>
+#ifdef __ANDROID__
+#include <malloc.h>
+#endif
 #include <set>
 #include <map>
 #include <queue>
@@ -162,6 +165,11 @@ void VPinballLib::AppIterate()
 
       m_pTable->Release();
       m_pTable = nullptr;
+
+      #ifdef __ANDROID__
+      // Return freed heap pages from the outgoing table to Android before loading the next table
+      mallopt(M_PURGE, 0);
+      #endif
 
       if (switchingTable && m_pendingRoomSwitch) {
          m_pendingRoomSwitch = false;

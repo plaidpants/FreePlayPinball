@@ -103,6 +103,9 @@ public:
    static bool FindTeleportSnapSpot(float aimX, float aimZ, const ActiveTableBox* activeTable, float& outX, float& outZ, float& outFacingYawRad, float snapRadius = 0.95f);
    static bool IsHoldingAny() { return s_holdingAny.load(); }
    static void AddHeldYawOffset(float deltaYawDeg);
+   static void AddHeldPitchOffset(float deltaPitchDeg);
+   static bool IsShowHelpBillboards() { return s_showHelpBillboards.load(); }
+   static void SetShowHelpBillboards(bool show) { s_showHelpBillboards.store(show); }
 
    void Update(); // Called for each frame by the logic thread
    void Render(Renderer* renderer); // Called while the scene is prepared
@@ -156,6 +159,8 @@ private:
    static std::atomic<int> s_pendingActivateIndex;
    static std::atomic<bool> s_holdingAny;
    static std::atomic<float> s_pendingHeldYawDeg;
+   static std::atomic<float> s_pendingHeldPitchDeg;
+   static std::atomic<bool> s_showHelpBillboards;
    static int s_selectedIndex;
    static string s_pointedName;
    static bool s_pointerActive;

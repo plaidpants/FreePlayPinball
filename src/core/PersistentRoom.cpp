@@ -142,6 +142,7 @@ std::optional<Manifest> LoadRoom(const string& id)
             entry.subRoom = item.value("subRoom", 0);
             entry.placement.orientation = item.value("orientation", 0.f);
             entry.placement.yaw = item.value("yaw", 0.f);
+            entry.placement.pitch = clamp(item.value("pitch", 0.f), -15.f, 15.f);
             entry.placement.x = item.value("x", 0.f);
             entry.placement.y = item.value("y", 0.f);
             entry.placement.height = item.value("height", 0.f);
@@ -187,6 +188,7 @@ bool SaveRoom(const Manifest& manifest)
          { "subRoom", entry.subRoom },
          { "orientation", entry.placement.orientation },
          { "yaw", entry.placement.yaw },
+         { "pitch", entry.placement.pitch },
          { "x", entry.placement.x },
          { "y", entry.placement.y },
          { "height", entry.placement.height },

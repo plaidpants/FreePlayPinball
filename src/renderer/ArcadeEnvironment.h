@@ -95,6 +95,6 @@ private:
       std::shared_ptr<BaseTexture> tex;
       std::shared_ptr<MeshBuffer> mesh;
    };
-   BillboardSlot m_billboardSlots[2];
+   BillboardSlot m_billboardSlots[3];
    void* m_builtForDevice = nullptr;
 };
