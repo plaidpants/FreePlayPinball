@@ -1649,6 +1649,27 @@ void HologramRoom::UpdateGrab(const bool grabEnabled, const bool allowPointActiv
       wasTriggerHeld[hand] = triggerHeld[hand];
    }
 
+   // Clear the selected table (and hide its floor ring) if the player moves too far away
+   if (s_selectedIndex >= 0 && s_selectedIndex < static_cast<int>(s_instances.size()) && held[selectHand] == nullptr)
+   {
+      const VRTableGrab::Hand& selAim = aimHands[selectHand];
+      const VRTableGrab::Vec& p = selAim.position;
+      if (selAim.holding && (p.x != 0.f || p.y != 0.f || p.z != 0.f))
+      {
+         const Instance& selInst = s_instances[s_selectedIndex];
+         const VRTableGrab::Placement& pl = selInst.placement;
+         const Hologram& holo = *selInst.model->hologram;
+         const float yaw = ANGTORAD(pl.yaw), c = cosf(yaw) / pl.scale, s = sinf(yaw) / pl.scale;
+         const float x = p.x + 0.01f * pl.x, z = p.z + 0.01f * pl.y;
+         const float lx = c * x - s * z, lz = s * x + c * z;
+         const float dxBox = max(0.f, max((holo.m_min[0] - 0.12f) - lx, lx - (holo.m_max[0] + 0.12f)));
+         const float dzBox = max(0.f, max((holo.m_min[2] - 0.12f) - lz, lz - (holo.m_max[2] + 0.12f)));
+         const float distToBox = sqrtf(dxBox * dxBox + dzBox * dzBox) * pl.scale;
+         if (distToBox > maxSelectDist)
+            s_selectedIndex = -1;
+      }
+   }
+
    bool holdingAny = false;
    const float extraYawDeg = s_pendingHeldYawDeg.exchange(0.f);
    if (grabEnabled)

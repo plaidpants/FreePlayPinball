@@ -1443,7 +1443,7 @@ Player::Player(PinTable *const table, const PlayMode playMode)
    m_progressDialog.SetProgress("Starting..."s, 100);
 
    #if defined(ENABLE_XR) && defined(ENABLE_BGFX)
-   if (reusedRenderDevice != nullptr)
+   if (reusedRenderDevice != nullptr && m_renderer->IsUsingStaticPrepass())
    {
       reusedRenderDevice->ExitVRStandby();
       m_renderer->m_renderDevice->m_frameMutex.unlock();
@@ -1516,6 +1516,11 @@ Player::Player(PinTable *const table, const PlayMode playMode)
    if (g_isMobile)
       PLOGI << ProcessMemory::Describe();
    PLOGI << "Startup done" << PageTables(); // For profiling
+
+   #if defined(ENABLE_XR) && defined(ENABLE_BGFX)
+   if (reusedRenderDevice != nullptr && reusedRenderDevice->IsInVRStandby())
+      reusedRenderDevice->ExitVRStandby();
+   #endif
 
 #ifdef __LIBVPINBALL__
    VPinballLib::VPinballLib::SendEvent(VPINBALL_EVENT_PLAYER_STARTED, nullptr);
