@@ -15,6 +15,18 @@ LightingSettingsPage::LightingSettingsPage()
 {
 }
 
+void LightingSettingsPage::Open(bool isBackwardAnimation)
+{
+   InGameUIPage::Open(isBackwardAnimation);
+   m_player->m_renderer->DisableStaticPrePass(true); // Show the changes at once
+}
+
+void LightingSettingsPage::Close(bool isBackwardAnimation)
+{
+   InGameUIPage::Close(isBackwardAnimation);
+   m_player->m_renderer->DisableStaticPrePass(false);
+}
+
 void LightingSettingsPage::OnLightingChanged()
 {
    m_player->m_renderer->MarkShaderDirty();

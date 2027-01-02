@@ -1212,13 +1212,15 @@ void Renderer::SetupShaders()
 {
    if (m_stereo3D == STEREO_VR && m_sceneLighting.Refresh()) // Otherwise, static parts would have to be rendered again
       m_shaderDirty = true;
-   const bool isRoomLightOn = m_stereo3D == STEREO_VR && m_roomLight.m_level > 0.f
+   const bool isRoomLightOn = (m_stereo3D == STEREO_VR || g_isMobile) && m_roomLight.m_level > 0.f
       && (m_roomLight.m_mode == RoomLight::Mode::Always || (m_roomLight.m_mode == RoomLight::Mode::MixedReality && m_vrApplyColorKey));
    if (!m_shaderDirty && isRoomLightOn == m_isRoomLightOn)
       return;
    m_shaderDirty = false;
    const bool isRoomLightSwitched = m_isRoomLightOn != isRoomLightOn;
    m_isRoomLightOn = isRoomLightOn;
+   if (g_isMobile && m_stereo3D != STEREO_VR) // Phones & tablets: static parts are only rendered again when told to
+      m_isStaticPrepassDirty = true;
 
    const vec4 envEmissionScale_TexWidth(m_table->m_envEmissionScale * m_sceneLighting.GetGlobalEmissionScale(),
       static_cast<float>(m_envSampler->GetHeight()) /*+m_envSampler.m_width)*0.5f*/, 0.f, 0.f); //!! dto.

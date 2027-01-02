@@ -176,7 +176,7 @@ void HomePage::BuildPage()
       AddItem(std::make_unique<InGameUIItem>("Point Of View"s, ""s, "settings/pov"s));
 
    const bool isHeadset = g_isMobile && m_player->m_vrDevice;
-   if (isHeadset)
+   if (g_isMobile)
       AddItem(std::make_unique<InGameUIItem>("Lighting"s, ""s, "settings/lighting"s));
 
    AddItem(std::make_unique<InGameUIItem>(isHeadset ? "Difficulty"s : "Generic Options"s, ""s, "table/general"s)); // The other generic options are in the lighting page

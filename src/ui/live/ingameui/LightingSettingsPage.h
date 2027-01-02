@@ -12,6 +12,8 @@ class LightingSettingsPage final : public InGameUIPage
 {
 public:
    LightingSettingsPage();
+   void Open(bool isBackwardAnimation) override;
+   void Close(bool isBackwardAnimation) override;
 
 private:
    void BuildPage() override;
