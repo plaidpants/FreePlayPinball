@@ -928,7 +928,8 @@ void Primitive::PrepareSimplifiedMeshes(const vector<IEditable *> &parts)
       prim->m_simplifiedVertices.clear();
       prim->m_simplifiedIndices.clear();
       nTotal += prim->m_mesh.NumIndices() / 3;
-      if (!prim->m_d.m_use3DMesh || !prim->m_mesh.m_animationFrames.empty() || prim->m_mesh.NumIndices() < minTriangles * 3)
+      const bool isSmall = prim->m_mesh.NumIndices() < minTriangles * 3;
+      if (!prim->m_d.m_use3DMesh || !prim->m_mesh.m_animationFrames.empty() || prim->m_mesh.NumIndices() < 3 || (isSmall && !prim->m_d.m_addBlend))
          continue;
       prim->RecalculateMatrices();
       MeshSimplifier::Part &mesh = meshes.emplace_back();
@@ -944,23 +945,30 @@ void Primitive::PrepareSimplifiedMeshes(const vector<IEditable *> &parts)
       const Texture *const img = prim->m_ptable->GetImage(prim->m_d.m_szImage);
       mesh.unlit = prim->m_d.m_addBlend; // See Render: drawn with the unshaded technique
       mesh.keepOrder = !mesh.unlit && (mat->m_bOpacityActive || (img && !img->IsOpaque())); // Adding gives the same result in any order
+      mesh.skipSimplify = isSmall;
    }
    if (meshes.empty())
       return;
    const int nGroups = MeshSimplifier::FindGroups(meshes);
+   if (nGroups == 0)
+      return;
    vector<vector<MeshSimplifier::Part *>> groups(nGroups);
    for (MeshSimplifier::Part &mesh : meshes)
-      groups[mesh.group].push_back(&mesh);
+      if (mesh.group >= 0)
+         groups[mesh.group].push_back(&mesh);
    std::ranges::stable_sort(groups, [](const auto &a, const auto &b) { return a.size() * a[0]->indexCount > b.size() * b[0]->indexCount; }); // Longest first, to share the work evenly
    {
       ThreadPool pool(g_app->GetLogicalNumberOfProcessors());
       for (const vector<MeshSimplifier::Part *> &group : groups)
          pool.enqueue([&group]() { MeshSimplifier::SimplifyGroup(group, maxError); });
    }
-   size_t nBefore = 0, nAfter = 0, nVerticesBefore = 0, nVerticesAfter = 0;
+   size_t nBefore = 0, nAfter = 0, nVerticesBefore = 0, nVerticesAfter = 0, nDetailed = 0;
    for (size_t i = 0; i < meshes.size(); i++)
    {
       const MeshSimplifier::Part &mesh = meshes[i];
+      if (mesh.skipSimplify)
+         continue;
+      nDetailed++;
       const size_t before = mesh.indexCount / 3, after = mesh.newIndices.empty() ? before : mesh.newIndices.size() / 3;
       nBefore += before;
       nAfter += after;
@@ -969,7 +977,7 @@ void Primitive::PrepareSimplifiedMeshes(const vector<IEditable *> &parts)
       #ifndef QUEST_RELEASE
       if (before >= 5000)
       {
-         PLOGI << std::format("Simplified part '{}' ({}{}): {} -> {} triangles, {} -> {} vertices", primitives[i]->GetName(), mesh.group, mesh.keepOrder ? ", ordered" : "", before, after, mesh.vertexCount,
+         PLOGI << std::format("Simplified part '{}' ({}{}{}): {} -> {} triangles, {} -> {} vertices", primitives[i]->GetName(), mesh.group, mesh.keepOrder ? ", ordered" : "", mesh.keepTriangles ? ", locked" : "", before, after, mesh.vertexCount,
             mesh.newIndices.empty() ? mesh.vertexCount : mesh.newVertices.size());
       }
       #endif
@@ -979,7 +987,7 @@ void Primitive::PrepareSimplifiedMeshes(const vector<IEditable *> &parts)
       primitives[i]->m_simplifiedVertices.assign(vertices, vertices + mesh.newVertices.size());
       primitives[i]->m_simplifiedIndices = mesh.newIndices;
    }
-   PLOGI << std::format("Simplified parts: {} detailed parts in {} groups, {} k -> {} k triangles ({} k in the whole table), {} k -> {} k vertices, in {:.1f} s", meshes.size(), nGroups, nBefore / 1000, nAfter / 1000, nTotal / 1000, nVerticesBefore / 1000, nVerticesAfter / 1000,
+   PLOGI << std::format("Simplified parts: {} detailed parts in {} groups, {} k -> {} k triangles ({} k in the whole table), {} k -> {} k vertices, in {:.1f} s", nDetailed, nGroups, nBefore / 1000, nAfter / 1000, nTotal / 1000, nVerticesBefore / 1000, nVerticesAfter / 1000,
       static_cast<double>(usec() - start) * 1e-6);
 }
 

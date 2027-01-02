@@ -54,6 +54,37 @@ bool HasSameTriangles(const MeshSimplifier::Part& a, const std::vector<unsigned 
    return true;
 }
 
+uint64_t HashWorldTriangle(const MeshSimplifier::Part& part, const unsigned int i0, const unsigned int i1, const unsigned int i2)
+{
+   auto toWorldBits = [&](const unsigned int idx) -> std::array<uint32_t, 3>
+   {
+      const MeshSimplifier::Vertex& v = part.vertices[idx];
+      std::array<uint32_t, 3> out;
+      for (int axis = 0; axis < 3; axis++)
+      {
+         float w = v.x * part.world[0][axis] + v.y * part.world[1][axis] + v.z * part.world[2][axis] + part.world[3][axis];
+         if (w == 0.f)
+            w = 0.f; // Canonicalize -0.0f
+         uint32_t bits;
+         std::memcpy(&bits, &w, sizeof(bits));
+         out[axis] = bits;
+      }
+      return out;
+   };
+   std::array<std::array<uint32_t, 3>, 3> verts { toWorldBits(i0), toWorldBits(i1), toWorldBits(i2) };
+   if (verts[1] < verts[0]) std::swap(verts[0], verts[1]);
+   if (verts[2] < verts[1]) std::swap(verts[1], verts[2]);
+   if (verts[1] < verts[0]) std::swap(verts[0], verts[1]);
+   uint64_t h = 14695981039346656037ULL;
+   for (const auto& v : verts)
+      for (const uint32_t b : v)
+      {
+         h ^= b;
+         h *= 1099511628211ULL;
+      }
+   return h;
+}
+
 }
 
 int MeshSimplifier::FindGroups(std::vector<Part>& parts)
@@ -70,6 +101,8 @@ int MeshSimplifier::FindGroups(std::vector<Part>& parts)
    {
       Part& part = parts[i];
       part.group = -1;
+      if (part.skipSimplify)
+         continue;
       const auto [begin, end] = bySize.equal_range(part.indexCount);
       for (auto it = begin; it != end && part.group < 0; ++it)
       {
@@ -83,6 +116,51 @@ int MeshSimplifier::FindGroups(std::vector<Part>& parts)
          bySize.emplace(part.indexCount, i); // Only the first part of each group is compared
       }
    }
+
+   // VLM tables place additive lightmap meshes (subsets of triangles) coplanar with a larger base mesh.
+   // Because their triangle counts differ, they land in separate groups; decimating either side independently
+   // shifts vertices/diagonals and causes severe Z-fighting. Detect any group sharing world-space triangles
+   // with an unlit overlay in another group (or a small unsimplified overlay) and keep its triangles bit-identical.
+   std::unordered_map<uint64_t, int> unlitTriGroup;
+   for (const Part& part : parts)
+   {
+      if (!part.unlit)
+         continue;
+      const size_t triCount = part.indexCount / 3;
+      for (size_t t = 0; t < triCount; t++)
+      {
+         const uint64_t h = HashWorldTriangle(part, part.indices[t * 3], part.indices[t * 3 + 1], part.indices[t * 3 + 2]);
+         const auto [it, inserted] = unlitTriGroup.emplace(h, part.group);
+         if (!inserted && it->second != part.group)
+            it->second = -2; // Shared by multiple unlit groups
+      }
+   }
+   if (!unlitTriGroup.empty())
+   {
+      std::vector<bool> lockGroup(nGroups, false);
+      for (const Part& part : parts)
+      {
+         if (part.group < 0 || lockGroup[part.group])
+            continue;
+         const size_t triCount = part.indexCount / 3;
+         for (size_t t = 0; t < triCount; t++)
+         {
+            const uint64_t h = HashWorldTriangle(part, part.indices[t * 3], part.indices[t * 3 + 1], part.indices[t * 3 + 2]);
+            const auto it = unlitTriGroup.find(h);
+            if (it != unlitTriGroup.end() && it->second != part.group)
+            {
+               lockGroup[part.group] = true;
+               if (it->second >= 0)
+                  lockGroup[it->second] = true;
+               break;
+            }
+         }
+      }
+      for (Part& part : parts)
+         if (part.group >= 0 && lockGroup[part.group])
+            part.keepTriangles = true;
+   }
+
    return nGroups;
 }
 
@@ -100,6 +178,7 @@ bool MeshSimplifier::Simplify(const std::vector<Part*>& group, const float maxEr
 {
    if (group.empty())
       return true;
+   const bool keepTriangles = std::ranges::any_of(group, [](const Part* const part) { return part->keepTriangles; });
    const Part& main = *group[0];
    const size_t cornerCount = main.indexCount / 3 * 3;
    if (cornerCount == 0)
@@ -193,20 +272,32 @@ bool MeshSimplifier::Simplify(const std::vector<Part*>& group, const float maxEr
       weights[3 + uv * 2] = weights[4 + uv * 2] = std::isfinite(worldPerUV) ? 0.5f * worldPerUV / extent : 0.f;
    }
 
-   std::vector<unsigned int> simplified(cornerCount);
-   size_t count = meshopt_simplifyWithAttributes(simplified.data(), indices.data(), cornerCount, positions.data(), vertexCount, 3 * sizeof(float), attributes.data(),
-      nAttributes * sizeof(float), weights.data(), nAttributes, nullptr, 0, maxError, meshopt_SimplifyErrorAbsolute, nullptr);
-   if (count == 0)
-      return true;
-   if (count > cornerCount * 9 / 10)
+   std::vector<unsigned int> simplified;
+   size_t count = 0;
+   if (keepTriangles)
    {
-      // Not worth moving anything, but the merged vertices may be
       if (!ignoreUnlitNormals || vertexCount > main.vertexCount * 7 / 10)
          return false;
       simplified = indices;
       count = cornerCount;
    }
-   simplified.resize(count);
+   else
+   {
+      simplified.resize(cornerCount);
+      count = meshopt_simplifyWithAttributes(simplified.data(), indices.data(), cornerCount, positions.data(), vertexCount, 3 * sizeof(float), attributes.data(),
+         nAttributes * sizeof(float), weights.data(), nAttributes, nullptr, 0, maxError, meshopt_SimplifyErrorAbsolute, nullptr);
+      if (count == 0)
+         return true;
+      if (count > cornerCount * 9 / 10)
+      {
+         // Not worth moving anything, but the merged vertices may be
+         if (!ignoreUnlitNormals || vertexCount > main.vertexCount * 7 / 10)
+            return false;
+         simplified = indices;
+         count = cornerCount;
+      }
+      simplified.resize(count);
+   }
 
    for (size_t p = 0; p < group.size(); p++)
    {

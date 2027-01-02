@@ -30,6 +30,8 @@ public:
       float world[4][3] {}; // Position of the part: 3 axis and translation. Must be the same for parts which are at the same place
       bool unlit = false; // The normals are not used: lightmaps, which are added to the picture
       bool keepOrder = true; // Triangles of transparent parts are blended in order, so it should not be changed
+      bool keepTriangles = false; // Keep bit-identical triangle positions (only allow lossless vertex welding), e.g. for coplanar VLM subset lightmaps
+      bool skipSimplify = false; // Used only for coplanar overlap detection in FindGroups (not simplified itself)
 
       // Output, empty if there is no point in simplifying the part
       std::vector<Vertex> newVertices;
