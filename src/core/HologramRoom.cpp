@@ -3,6 +3,8 @@
 #include "core/stdafx.h"
 #include "HologramRoom.h"
 
+std::atomic<bool> HologramRoom::s_shown = false; // Also read by builds without VR
+
 #if defined(ENABLE_XR) && defined(ENABLE_BGFX)
 
 #include "core/VPApp.h"
@@ -42,7 +44,6 @@
 vector<HologramRoom::Instance> HologramRoom::s_instances;
 std::mutex HologramRoom::s_mutex;
 std::atomic<size_t> HologramRoom::s_drawnTriangles = 0;
-std::atomic<bool> HologramRoom::s_shown = false;
 bool HologramRoom::s_hasPendingTablePlacement = false;
 VRTableGrab::Placement HologramRoom::s_pendingTablePlacement {};
 std::optional<PersistentRoom::Manifest> HologramRoom::s_activeRoom;
