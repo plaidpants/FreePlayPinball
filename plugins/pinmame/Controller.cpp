@@ -729,7 +729,14 @@ const vector<PinmameSolenoidState>& Controller::GetChangedSolenoids() const
                continue;
             m_prevSolenoidStates[solIndex] = state;
             if (def.mappingId == 0 || def.mappingId > 64 || (m_solMask & (1ULL << (def.mappingId - 1))) != 0)
+            {
+               if (m_deviceMode == DM_PHYSOUT && m_physOutSolLogCount < 60)
+               {
+                  ++m_physOutSolLogCount;
+                  LOGI(std::format("PinMAME DM_PHYSOUT sol {} -> {}", def.mappingId, static_cast<unsigned int>(state)));
+               }
                m_changedSolenoids.emplace_back(def.mappingId, state);
+            }
          }
       });
    return m_changedSolenoids;

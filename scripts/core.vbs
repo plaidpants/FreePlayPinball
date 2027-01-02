@@ -22,6 +22,11 @@ Dim SolModCallback(68) ' Solenoid modulated callbacks (parsed at Runtime)
 Dim SolCallbackRef(68) ' Parsed callbacks appended to script to avoid stutters caused by calling Execute
 Dim SolModCallbackRef(68) ' Parsed callbacks appended to script to avoid stutters caused by calling Execute
 Dim SolPrevState(68) ' When modulating solenoids are in use, needed to keep positive value levels from changing boolean state
+Dim SolModTarget(68) ' Latest raw target (0..1) for DM_PHYSOUT modulated solenoid callbacks
+Dim SolModFrameMax(68) ' Peak raw value seen since last visual frame so sub-frame flasher pulses are not dropped
+Dim SolModSmoothed(68) ' Filament-smoothed value passed to SolModCallbackRef on visual frames
+Dim SolModInitialized(68) ' Tracks whether a SolModCallback channel has received its initial value
+Dim SolModLastTimeMs : SolModLastTimeMs = -1
 Dim SolCallbackInitialized ' Late initialization of solenoid callback
 Dim LampCallback	' Called after lamps are updated
 Dim PDLedCallback	' Called after leds are updated
@@ -2363,6 +2368,10 @@ Sub InitSolCallbacks
 	For sol = 0 To UBound(SolCallback)
 		Set SolCallbackRef(sol) = Nothing
 		Set SolModCallbackRef(sol) = Nothing
+		SolModTarget(sol) = 0.0
+		SolModFrameMax(sol) = 0.0
+		SolModSmoothed(sol) = 0.0
+		SolModInitialized(sol) = False
 		If SolCallback(sol) <> "" Then cbs = cbs & vblf & "Sub XXXSolCallback_" & sol & "(state)" & vblf & SolCallback(sol) & " state" & vblf & "End Sub"
 		If SolModCallback(sol) <> "" Then cbs = cbs & vblf & "Sub XXXSolModCallback_" & sol & "(state)" & vblf & SolModCallback(sol) & " state" & vblf & "End Sub"
 	Next
@@ -2372,6 +2381,7 @@ Sub InitSolCallbacks
 		If SolModCallback(sol) <> "" Then Set SolModCallbackRef(sol) = GetRef("XXXSolModCallback_" & sol)
 	Next
 
+	SolModLastTimeMs = -1
 	SolCallbackInitialized = True
 End Sub
 
@@ -2472,11 +2482,61 @@ Sub PinMAMETimer_Timer
 				Set cb = SolCallbackRef(nsol)
 				If Not cb Is Nothing Then cb bstate
 			End If
-			If UseModSol >= 1 Then
+			If UseModSol >= 2 Then
+				Set cb = SolModCallbackRef(nsol)
+				If Not cb Is Nothing Then
+					SolModTarget(nsol) = state
+					If Not SolModInitialized(nsol) Then
+						SolModFrameMax(nsol) = state
+						SolModSmoothed(nsol) = state
+						SolModInitialized(nsol) = True
+						cb state
+					ElseIf state > SolModFrameMax(nsol) Then
+						SolModFrameMax(nsol) = state
+					End If
+				End If
+			ElseIf UseModSol >= 1 Then
 				Set cb = SolModCallbackRef(nsol)
 				If Not cb Is Nothing Then cb state
 			End If
 			If UseSolenoids > 1 Then If nsol = vpmFlips.Solenoid Then vpmFlips.TiltSol bstate
+		Next
+	End If
+
+	If UpdateVisual And UseModSol >= 2 And SolCallbackInitialized Then
+		Dim curMs, dtMs, solIdx, targetVal, curVal, tauMs, alpha, nextVal, modCb
+		If HasPreciseGameTime Then
+			curMs = PreciseGameTime * 1000.0
+		Else
+			curMs = GameTime
+		End If
+		If SolModLastTimeMs < 0 Then
+			dtMs = 16.0
+		Else
+			dtMs = curMs - SolModLastTimeMs
+			If dtMs < 1.0 Then dtMs = 1.0
+			If dtMs > 100.0 Then dtMs = 100.0
+		End If
+		SolModLastTimeMs = curMs
+		For solIdx = 0 To UBound(SolModCallbackRef)
+			If SolModInitialized(solIdx) Then
+				curVal = SolModSmoothed(solIdx)
+				If SolModFrameMax(solIdx) > curVal Then
+					targetVal = SolModFrameMax(solIdx)
+				Else
+					targetVal = SolModTarget(solIdx)
+				End If
+				SolModFrameMax(solIdx) = SolModTarget(solIdx)
+				If curVal <> targetVal Then
+					If targetVal > curVal Then tauMs = 10.0 Else tauMs = 65.0
+					alpha = 1.0 - Exp(-dtMs / tauMs)
+					nextVal = curVal + (targetVal - curVal) * alpha
+					If Abs(targetVal - nextVal) < 0.004 Then nextVal = targetVal
+					SolModSmoothed(solIdx) = nextVal
+					Set modCb = SolModCallbackRef(solIdx)
+					If Not modCb Is Nothing Then modCb nextVal
+				End If
+			End If
 		Next
 	End If
 

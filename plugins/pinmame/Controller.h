@@ -200,6 +200,7 @@ private:
    vector<unsigned int> m_solenoidMap;
    mutable vector<uint8_t> m_prevSolenoidStates;
    mutable vector<PinmameSolenoidState> m_changedSolenoids;
+   mutable unsigned int m_physOutSolLogCount = 0;
    StateSrcId m_gis { };
    vector<unsigned int> m_giMap;
    mutable vector<uint8_t> m_prevGIStates;

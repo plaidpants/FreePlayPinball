@@ -208,24 +208,7 @@ void Light::UpdateAnimation(const float diff_time_msec)
       switch (m_d.m_fader)
       {
       case FADER_NONE:
-         #if defined(ENABLE_XR)
-         // Tables using DM_PHYSOUT (e.g. Data East Guns N' Roses) set FADER_NONE expecting PinMAME filament smoothing;
-         // when 60 Hz ROM outputs beat against 72 Hz VR without filament persistence, flashers strobe harshly.
-         if (diff_time_msec > 0.f && m_d.m_intensity != 0.f && m_d.m_intensity_scale != 0.f)
-         {
-            const float tauMs = (targetIntensity > m_currentIntensity) ? 8.f : 45.f;
-            const float alpha = 1.f - expf(-min(diff_time_msec, 100.f) / tauMs);
-            m_currentIntensity += (targetIntensity - m_currentIntensity) * alpha;
-            if (fabsf(targetIntensity - m_currentIntensity) < 0.002f * fabsf(m_d.m_intensity * m_d.m_intensity_scale))
-               m_currentIntensity = targetIntensity;
-         }
-         else
-         {
-            m_currentIntensity = targetIntensity;
-         }
-         #else
          m_currentIntensity = targetIntensity;
-         #endif
          break;
       case FADER_LINEAR:
          if (m_currentIntensity < targetIntensity)
