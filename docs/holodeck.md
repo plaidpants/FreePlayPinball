@@ -2,6 +2,8 @@
 
 Stand several of your tables in the same room, all lit up like in an arcade, and walk from one to the next to play them without going back to the table list.
 
+![Five tables in the Virtual Arcade: one is running, the others are holograms](img/holodeck/arcade.jpg)
+
 This is new and specific to Free Play Pinball: tables made for Visual Pinball work with it as they are.
 
 - A **hologram** is a light 3D recording of one of your tables. It replays 30 seconds of its lights and score display, without sound. It can not be played.
@@ -42,6 +44,8 @@ In the Virtual Arcade:
 Turning can be smooth or by steps: *Turning* in the *Holodeck & Holograms* page.
 
 ## Play a table
+
+![A row of tables in the Virtual Arcade](img/holodeck/row.jpg)
 
 1. Stand close to a hologram and point at it with the **right controller**. A gold ring appears on the floor around it
 2. Pull the **right trigger**. The table loads in its place while the others stay visible

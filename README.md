@@ -6,6 +6,8 @@ It is based on the [VR port by Sgt.Bilko](https://github.com/SgtBilko76/VPinball
 
 **Status: beta.** Only tested on a Quest 3S. It should also run on Quest 3 and PICO headsets, which are not tested yet.
 
+![Tables in the Virtual Arcade](docs/img/holodeck/arcade.jpg)
+
 ## Install
 
 1. Download the APK from the [releases](https://github.com/plaidpants/FreePlayPinball/releases)
@@ -19,6 +21,7 @@ It is based on the [VR port by Sgt.Bilko](https://github.com/SgtBilko76/VPinball
 - Backglass rebuilt from the desktop picture of tables not designed for VR, in a standard cabinet
 - Tables can be brightened with a room light, or toned down with the bloom and maximum light settings
 - Volume levelled between tables
+- **Holodecks** (experimental): stand up to 24 of your tables in a virtual arcade, or 8 in your real room, and walk from one to the next to play them. [How it works](docs/holodeck.md)
 - Mixed reality (passthrough): place the table on the real floor by hand, at its real size, with real objects in front of it. VR room switching
 - Standard score displays for tables without their own 3D display
 - **Table downloader**: pick tables from a link you provide (an Internet Archive item or your own list of files), what each table needs is installed with it. No link is included: only use tables and ROMs you have the right to use
@@ -29,6 +32,8 @@ It is based on the [VR port by Sgt.Bilko](https://github.com/SgtBilko76/VPinball
 ## Controls
 
 ![Controller mapping](docs/controls.webp)
+
+**Y** lets you move the table with the grips, and **X** is only used in a Holodeck: see [Holograms and Holodecks](docs/holodeck.md).
 
 ## License and credits
 

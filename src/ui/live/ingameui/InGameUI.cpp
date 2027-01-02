@@ -61,6 +61,7 @@ InGameUI::InGameUI(LiveUI &liveUI)
    AddPage("arcade/connect"s, []() { return std::make_unique<ArcadeControllerPage>(ArcadeControllerPage::Step::Connect); });
    AddPage("arcade/align"s, []() { return std::make_unique<ArcadeControllerPage>(ArcadeControllerPage::Step::Dock); });
    AddPage("vr/holograms"s, []() { return std::make_unique<HologramPage>(); });
+   AddPage("vr/holodeck_help"s, []() { return std::make_unique<HolodeckHelpPage>(); });
    AddPage("vr/open_table"s, []() { return std::make_unique<OpenTablePage>(); });
    AddPage("arcade/inputs"s, []() { return std::make_unique<ArcadeControllerPage>(ArcadeControllerPage::Step::Inputs); });
 #endif

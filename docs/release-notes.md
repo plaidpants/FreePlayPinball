@@ -2,37 +2,35 @@
 
 This is a **beta**, only tested on a Quest 3S. Quest 3 and PICO headsets are not tested yet: reports are welcome.
 
-## New in 0.3-beta
+## New in 0.4-beta: Holodecks
 
-**Mixed reality**
+Stand several of your tables in the same room, all lit up, and walk from one to the next to play them without going back to the table list.
 
-- Move, turn and resize the table with the grip buttons (*Move Table* in the menu). It snaps to its real size and to the floor
-- *Place on the Floor* stands the table level on the real floor
-- *Real Objects in Front*: your hands and furniture can hide the table. Off by default, the headset asks for the permission to scan the room when you turn it on
-- The glow of the lamps now blends with the real room
+![Tables in the Virtual Arcade](https://raw.githubusercontent.com/plaidpants/FreePlayPinball/quest-playable/docs/img/holodeck/arcade.jpg)
 
-**Tables**
+- **Virtual Arcade**: three connected neon rooms for up to 24 tables. Walk or teleport with the sticks
+- **Mixed Reality**: up to 8 tables standing in your real room
+- The tables you are not playing are **holograms**: light 3D recordings of their lights and score display. Only one table runs at a time
 
-- Sharper playfields. The first start of each table takes longer, once
-- More tables which were not made for VR get a backglass, a cabinet and their score display at the right place
-- Choose the backglass of a table: point at the table in the list, hold the trigger, then *Backglass* takes a `.directb2s` file or any picture
-- Gottlieb System 3 tables (Street Fighter II for instance) did not accept coins: use *Load Factory Settings* in the menu of the table. It is automatic for the ones which are known to need it, when they are new
-- Tables which did not start because their ROM needs the one of another version of the machine (Game Show for instance): it is now downloaded too, if you gave a link. For a table you already have, start it twice
-- GoldenEye had no music nor voices: use *Turn Up the Machine* in the menu of the table, also automatic when the table is new
+**To try it**
 
-**Smoother play**
+1. Start a table, wait until its lights are animated without starting a game, then open the menu: *Holodeck & Holograms* > *Record Hologram*. It takes about a minute
+2. Do the same with a few other tables
+3. In the table list, select *Enter Holodeck* and choose a room
+4. Open the menu, then *Holodeck & Holograms*, and add your recordings
+5. Point at a table with the right controller and pull the trigger to load it, then stand in front of it and press **X** to play. Press **X** again to look around
 
-- Much shorter pauses, about every 20 seconds, on large tables and after playing many tables
-- Less stutter when the ball is next to very detailed parts
-- Tables with many baked lights (Medieval Madness by VPW for instance) need less work from the headset
-- Refractions are turned off on tables which are too heavy for the headset
+The full guide is [here](https://github.com/plaidpants/FreePlayPinball/blob/quest-playable/docs/holodeck.md), and in the headset under *Holodeck & Holograms* > *How It Works*. This is experimental: reports are welcome.
 
-**Settings**
+**Also new**
 
-- New *Lighting* page. The time of day can follow the sun of your time zone
-- A single setting for the backglass, and settings without any effect on a headset are hidden
+- The sound of the machine comes from where the table stands
+- **Y** is now used to move the table: hold a grip to move it, both to change its size, and use the right stick to turn and tilt it. Pressing the left stick and holding **X** no longer move it
+- Less flicker on tables with many baked lights (Guns N' Roses by VPW for instance)
+- Scores are saved when the app is closed from the menu of the headset while a table is running
+- Fixed a crash when a controller was disconnected
 
-This version updates 0.1-beta and 0.2-beta, and keeps your tables and settings.
+This version updates the previous betas, and keeps your tables and settings.
 
 ## Install
 
@@ -48,6 +46,7 @@ It is installed next to other versions of Visual Pinball and does not share thei
 
 ## Known limits
 
+- Holograms are simplified and do not look exactly like the table. Recording very detailed tables needs a lot of memory: close the other apps first
 - Large or very detailed tables can run below the refresh rate of the headset: the resolution is lowered automatically to compensate
 - Some table scripts do not work in the standalone version of Visual Pinball
 - Fish Tales by VPW: use version 1.1.1 or later of the table, the balls get stuck in the reel with version 1.1

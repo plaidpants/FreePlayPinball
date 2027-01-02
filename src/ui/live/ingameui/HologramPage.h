@@ -21,6 +21,15 @@ private:
    bool m_wasBusy = false;
 };
 
+class HolodeckHelpPage final : public InGameUIPage
+{
+public:
+   HolodeckHelpPage();
+
+private:
+   void BuildPage() override;
+};
+
 class OpenTablePage final : public InGameUIPage
 {
 public:

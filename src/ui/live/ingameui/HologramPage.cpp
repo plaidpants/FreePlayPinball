@@ -13,7 +13,7 @@ namespace VPX::InGameUI
 {
 
 HologramPage::HologramPage()
-   : InGameUIPage("Holograms (experimental)"s, "Light copies of your tables, standing in the room around the one you play"s, SaveMode::None)
+   : InGameUIPage("Holodeck & Holograms (experimental)"s, "Light copies of your tables, standing in the room around the one you play"s, SaveMode::None)
 {
 }
 
@@ -38,6 +38,8 @@ void HologramPage::BuildPage()
 
    m_wasBusy = room->IsBusy();
    const bool isRoomMode = m_player->IsRoomMode();
+
+   AddItem(std::make_unique<InGameUIItem>("How It Works"s, "What holograms and Holodecks are, how to fill your first one, and the controls"s, "vr/holodeck_help"s));
 
    // Persistent Holodeck section
    const std::optional<PersistentRoom::Manifest> activeRoom = HologramRoom::GetActiveRoom();
@@ -246,6 +248,46 @@ void HologramPage::BuildPage()
    AddItem(std::make_unique<InGameUIItem>("Open Any Table (Play / Record)..."s,
       "Launch any .vpx table from your library without leaving VR so you can play it or record a new hologram"s,
       "vr/open_table"s));
+}
+
+HolodeckHelpPage::HolodeckHelpPage()
+   : InGameUIPage("How It Works"s, "Holograms and Holodecks"s, SaveMode::None)
+{
+}
+
+// Same content as docs/holodeck.md, in short
+void HolodeckHelpPage::BuildPage()
+{
+   AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Markdown, R"(## What is it?
+A hologram is a light 3D recording of a table: it replays 30 seconds of its lights and score display, without sound. It can not be played.
+A Holodeck is a room where your holograms stand together. Pick one and it becomes the real table, without leaving the room. One table is playable at a time.
+
+## Fill your first Holodeck
+  * Start a table from the list, and wait until its lights are animated, without starting a game
+  * Open the menu, then "Holodeck & Holograms" > "Record Hologram". It takes about a minute
+  * Do the same with a few other tables
+  * Leave the table. In the table list, select "Enter Holodeck" and choose a room
+  * Open the menu, then "Holodeck & Holograms", and add your recordings
+
+## The two rooms
+Mixed Reality: the tables stand in your real room, up to 8. Walk around for real.
+Virtual Arcade: three connected rooms, up to 24 tables. Left stick = walk, right stick sideways = turn, right stick forward = teleport.
+
+## Play a table
+  * Point at a hologram close to you with the right controller and pull its trigger: the table loads in its place
+  * Stand in front of it and press X to play. Triggers are then the flippers, as usual
+  * Press X again to stop playing and look around
+  * Point at the table and pull the trigger to turn it back into a hologram. Its scores are saved
+
+## Move a table
+  * Press Y, point at a table and hold a grip to move it. Hold both grips to change its size
+  * While holding it, the right stick turns and tilts it
+  * Press Y again when it is done. The room is saved for you
+
+## Good to know
+  * A table without a recording is not kept in the room: record it first
+  * To update a hologram, record the table again: the new recording replaces the previous one
+  * "Floating Help Text" hides the cards over the tables)"s));
 }
 
 OpenTablePage::OpenTablePage()
