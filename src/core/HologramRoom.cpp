@@ -491,6 +491,7 @@ bool HologramRoom::OpenTable(const std::filesystem::path& tablePath)
       VRTableGrab::Placement newPlacement = FindNonOverlappingPlacement(m_player, isArcade, targetSubRoom, occupiedXZ, 0.f);
       const std::lock_guard lock(s_mutex);
       s_pendingTablePlacement = newPlacement;
+      s_hasPendingTablePlacement = true;
    }
 
    SaveActiveRoomIfNeeded();

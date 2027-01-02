@@ -172,9 +172,28 @@ void HologramPage::BuildPage()
             RequestRebuild();
          }));
 
-   if (const size_t count = HologramRoom::GetCount(); count > 0)
+   if (const size_t count = HologramRoom::GetCount(); count > 0 || !isRoomMode)
    {
-      AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Header, std::format("In this Holodeck ({})", count)));
+      const size_t totalInDeck = count + (isRoomMode ? 0 : 1);
+      AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Header, std::format("In this Holodeck ({})", totalInDeck)));
+      if (!isRoomMode && m_player->m_ptable)
+      {
+         string activeName = m_player->m_ptable->m_filename.stem().string();
+         if (activeName.empty())
+            activeName = "Current Table"s;
+         string locSuffix;
+         if (activeRoom.has_value() && activeRoom->IsVirtualArcade() && m_player->m_vrDevice)
+         {
+            static constexpr const char* subRoomNames[ArcadeEnvironment::NumSubRooms] = { "Main Hall", "East Wing", "VIP Back Room" };
+            constexpr float VPUToMeters = static_cast<float>(0.0254 * 1.0625 / 50.);
+            const PinTable* const tbl = m_player->m_ptable;
+            const Matrix3D toTracking = m_player->m_vrDevice->GetSpaceToTracking(PartGroupData::SpaceReference::SR_PLAYFIELD);
+            const Vertex3Ds c = toTracking.MultiplyVectorNoPerspective({ 0.5f * (tbl->m_left + tbl->m_right), 0.5f * (tbl->m_top + tbl->m_bottom), 0.f });
+            const int sr = ArcadeEnvironment::GetSubRoomAt(c.x * VPUToMeters, c.z * VPUToMeters);
+            locSuffix = std::format(" [{}]", subRoomNames[sr]);
+         }
+         AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Info, std::format("Active: {}{}", activeName, locSuffix)));
+      }
       const vector<HologramRoom::SwitchTarget> targets = room->GetSwitchTargets();
       for (const HologramRoom::SwitchTarget& target : targets)
       {
