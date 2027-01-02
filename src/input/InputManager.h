@@ -143,7 +143,7 @@ public:
    void HandleSDLEvent(const SDL_Event& e);
    void PushButtonEvent(uint16_t deviceId, uint16_t buttonId, uint64_t timestampNs, bool isPressed);
    void PushAxisEvent(uint16_t deviceId, uint16_t axisId, uint64_t timestampNs, float position);
-   void PushTouchEvent(float relativeX, float relativeY, uint64_t timestampNs, bool isPressed);
+   void PushTouchEvent(uint64_t fingerId, float relativeX, float relativeY, uint64_t timestampNs, bool isPressed);
 
    void AddAxisListener(std::function<void()> listener) { m_axisListeners.push_back(std::move(listener)); }
    void ClearAxisListeners() { m_axisListeners.clear(); }
@@ -156,9 +156,12 @@ public:
       RECT region;
       unsigned int actionId;
       int directStateSlot;
+      const char* label; // Shown on the screen, or null
+      uint64_t fingerId = 0; // The finger holding it, if pressed
    };
    bool HasTouchInput() const { return m_supportsTouch; }
    const vector<TouchRegionDef>& GetTouchState() const { return m_touchRegionMap; }
+   bool IsPressed(const TouchRegionDef& region) const { return m_inputActions[region.actionId]->GetDirectState(region.directStateSlot); }
 
    void StartButtonCapture();
    const vector<ButtonMapping>& GetButtonCapture() const { return m_buttonCapture; }

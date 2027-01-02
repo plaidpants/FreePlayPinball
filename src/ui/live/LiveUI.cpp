@@ -557,7 +557,7 @@ void LiveUI::UpdateTouchUI()
    if (m_player->m_vrDevice)
       return;
 
-   if (!m_showTouchOverlay)
+   if (!m_showTouchOverlay || m_inGameUI.IsOpened())
       return;
 
    const ImGuiIO &io = ImGui::GetIO();
@@ -575,18 +575,54 @@ void LiveUI::UpdateTouchUI()
 
    ImGui::Begin("Touch Controls", nullptr, window_flags);
    ImDrawList *drawList = ImGui::GetWindowDrawList();
+   const bool rotated = fmodf(m_player->m_ptable->GetViewSetup().mViewportRotation, 360.0f) != 0.f; // Same as when looking for the pressed areas
+   const float gap = 3.f * m_uiScale;
    for (const auto& region : m_pininput->GetTouchState())
    {
+      if (g_isMobile && region.label == nullptr)
+         continue;
       const RECT& rect = region.region;
-
-      const ImVec2 topLeft((float)rect.left * screenWidth / 100.0f, (float)rect.top * screenHeight / 100.0f);
-      const ImVec2 bottomRight((float)rect.right * screenWidth / 100.0f, (float)rect.bottom * screenHeight / 100.0f);
-
-      constexpr ImColor fillColor(255, 255, 255, 5);
-      drawList->AddRectFilled(topLeft, bottomRight, fillColor);
-
-      constexpr ImColor borderColor(255, 255, 255, 20);
-      drawList->AddRect(topLeft, bottomRight, borderColor, 0.0f, ImDrawFlags_RoundCornersAll, 2.0f);
+      ImVec2 topLeft((float)rect.left * screenWidth / 100.0f, (float)rect.top * screenHeight / 100.0f);
+      ImVec2 bottomRight((float)rect.right * screenWidth / 100.0f, (float)rect.bottom * screenHeight / 100.0f);
+      if (rotated)
+      {
+         topLeft = ImVec2((float)rect.top * screenWidth / 100.0f, screenHeight - (float)rect.right * screenHeight / 100.0f);
+         bottomRight = ImVec2((float)rect.bottom * screenWidth / 100.0f, screenHeight - (float)rect.left * screenHeight / 100.0f);
+      }
+      if (region.label == nullptr)
+      {
+         drawList->AddRectFilled(topLeft, bottomRight, IM_COL32(255, 255, 255, 5));
+         drawList->AddRect(topLeft, bottomRight, IM_COL32(255, 255, 255, 20), 0.0f, ImDrawFlags_RoundCornersAll, 2.0f);
+         continue;
+      }
+      topLeft = ImVec2(topLeft.x + gap, topLeft.y + gap);
+      bottomRight = ImVec2(bottomRight.x - gap, bottomRight.y - gap);
+      const bool pressed = m_pininput->IsPressed(region);
+      const float rounding = 8.f * m_uiScale;
+      drawList->AddRectFilled(topLeft, bottomRight, IM_COL32(255, 255, 255, pressed ? 70 : 14), rounding);
+      drawList->AddRect(topLeft, bottomRight, IM_COL32(255, 255, 255, pressed ? 220 : 110), rounding, ImDrawFlags_RoundCornersAll, 1.5f * m_uiScale);
+      // Label at the bottom, to not hide the flippers, each line being centered and shrunk if needed
+      ImFont* const font = m_overlayFont;
+      const string label = region.label;
+      const size_t eol = label.find('\n');
+      const string lines[2] = { label.substr(0, eol), eol == string::npos ? string() : label.substr(eol + 1) };
+      float y = bottomRight.y - gap;
+      for (int i = 1; i >= 0; i--)
+      {
+         if (lines[i].empty())
+            continue;
+         float size = (i == 0 ? 15.f : 11.f) * m_uiScale;
+         ImVec2 extent = font->CalcTextSizeA(size, FLT_MAX, 0.f, lines[i].c_str());
+         if (const float maxWidth = bottomRight.x - topLeft.x - 2.f * gap; extent.x > maxWidth && extent.x > 0.f)
+         {
+            size *= maxWidth / extent.x;
+            extent = font->CalcTextSizeA(size, FLT_MAX, 0.f, lines[i].c_str());
+         }
+         y -= extent.y;
+         const ImVec2 pos(0.5f * (topLeft.x + bottomRight.x - extent.x), y);
+         drawList->AddText(font, size, ImVec2(pos.x + m_uiScale, pos.y + m_uiScale), IM_COL32(0, 0, 0, 200), lines[i].c_str());
+         drawList->AddText(font, size, pos, IM_COL32(255, 255, 255, 230), lines[i].c_str());
+      }
    }
    ImGui::End();
    ImGui::PopStyleVar(2);

@@ -57,21 +57,41 @@ InputManager::InputManager(Player* player)
    }
    if (touchDevices)
       SDL_free(touchDevices);
-   auto addTouchRegion = [this](const RECT& region, unsigned int actionId) { m_touchRegionMap.emplace_back(region, actionId, m_inputActions[actionId]->NewDirectStateSlot()); };
-   // RECT definition is left, top, right, bottom in % of screen
-   addTouchRegion(RECT { 0, 0, 50, 10 }, GetAddCreditActionId(0));
-   addTouchRegion(RECT { 50, 0, 100, 10 }, GetOpenInGameUIActionId());
-   addTouchRegion(RECT { 0, 10, 50, 30 }, GetLeftMagnaActionId());
-   addTouchRegion(RECT { 50, 10, 100, 30 }, GetRightMagnaActionId());
-   addTouchRegion(RECT { 0, 30, 50, 60 }, GetLeftNudgeActionId());
-   addTouchRegion(RECT { 50, 30, 100, 60 }, GetRightNudgeActionId());
-   addTouchRegion(RECT { 0, 60, 30, 90 }, GetLeftFlipperActionId());
-   addTouchRegion(RECT { 0, 60, 30, 90 }, GetStagedLeftFlipperActionId());
-   addTouchRegion(RECT { 30, 60, 70, 100 }, GetCenterNudgeActionId());
-   addTouchRegion(RECT { 70, 60, 100, 90 }, GetRightFlipperActionId());
-   addTouchRegion(RECT { 70, 60, 100, 90 }, GetStagedRightFlipperActionId());
-   addTouchRegion(RECT { 0, 90, 30, 100 }, GetStartActionId());
-   addTouchRegion(RECT { 70, 90, 100, 100 }, GetLaunchBallActionId());
+   auto addTouchRegion = [this](const RECT& region, unsigned int actionId, const char* label = nullptr) { m_touchRegionMap.emplace_back(region, actionId, m_inputActions[actionId]->NewDirectStateSlot(), label); };
+   if constexpr (g_isMobile)
+   {
+      // Phones & tablets: shown on the screen, with wide flippers, and nothing in the middle of the playfield to not nudge by mistake
+      addTouchRegion(RECT { 0, 0, 30, 8 }, GetAddCreditActionId(0), "COIN");
+      addTouchRegion(RECT { 70, 0, 100, 8 }, GetOpenInGameUIActionId(), "MENU");
+      addTouchRegion(RECT { 0, 28, 22, 40 }, GetLeftMagnaActionId(), "MAGNA");
+      addTouchRegion(RECT { 78, 28, 100, 40 }, GetRightMagnaActionId(), "MAGNA");
+      addTouchRegion(RECT { 0, 43, 22, 55 }, GetLeftNudgeActionId(), "NUDGE");
+      addTouchRegion(RECT { 78, 43, 100, 55 }, GetRightNudgeActionId(), "NUDGE");
+      addTouchRegion(RECT { 0, 58, 42, 88 }, GetLeftFlipperActionId(), "LEFT FLIPPER");
+      addTouchRegion(RECT { 0, 58, 42, 88 }, GetStagedLeftFlipperActionId());
+      addTouchRegion(RECT { 58, 58, 100, 88 }, GetRightFlipperActionId(), "RIGHT FLIPPER");
+      addTouchRegion(RECT { 58, 58, 100, 88 }, GetStagedRightFlipperActionId());
+      addTouchRegion(RECT { 0, 90, 28, 100 }, GetStartActionId(), "START");
+      addTouchRegion(RECT { 36, 90, 64, 100 }, GetCenterNudgeActionId(), "NUDGE");
+      addTouchRegion(RECT { 72, 90, 100, 100 }, GetLaunchBallActionId(), "PLUNGER\nhold, let go");
+   }
+   else
+   {
+      // RECT definition is left, top, right, bottom in % of screen
+      addTouchRegion(RECT { 0, 0, 50, 10 }, GetAddCreditActionId(0));
+      addTouchRegion(RECT { 50, 0, 100, 10 }, GetOpenInGameUIActionId());
+      addTouchRegion(RECT { 0, 10, 50, 30 }, GetLeftMagnaActionId());
+      addTouchRegion(RECT { 50, 10, 100, 30 }, GetRightMagnaActionId());
+      addTouchRegion(RECT { 0, 30, 50, 60 }, GetLeftNudgeActionId());
+      addTouchRegion(RECT { 50, 30, 100, 60 }, GetRightNudgeActionId());
+      addTouchRegion(RECT { 0, 60, 30, 90 }, GetLeftFlipperActionId());
+      addTouchRegion(RECT { 0, 60, 30, 90 }, GetStagedLeftFlipperActionId());
+      addTouchRegion(RECT { 30, 60, 70, 100 }, GetCenterNudgeActionId());
+      addTouchRegion(RECT { 70, 60, 100, 90 }, GetRightFlipperActionId());
+      addTouchRegion(RECT { 70, 60, 100, 90 }, GetStagedRightFlipperActionId());
+      addTouchRegion(RECT { 0, 90, 30, 100 }, GetStartActionId());
+      addTouchRegion(RECT { 70, 90, 100, 100 }, GetLaunchBallActionId());
+   }
 
    m_rumbleMode = g_app->m_settings.GetPlayer_RumbleMode();
    m_rumbleFlipperContact = g_app->m_settings.GetPlayer_RumbleFlipperContact();
@@ -733,7 +753,7 @@ void InputManager::PushAxisEvent(uint16_t deviceId, uint16_t axisId, uint64_t ti
    }
 }
 
-void InputManager::PushTouchEvent(float relativeX, float relativeY, uint64_t timestampNs, bool isPressed)
+void InputManager::PushTouchEvent(uint64_t fingerId, float relativeX, float relativeY, uint64_t timestampNs, bool isPressed)
 {
    // Discard input events until the player has been running for a few frames to avoid triggering actions during table startup
    if (m_player->m_overall_frames < 5)
@@ -742,17 +762,26 @@ void InputManager::PushTouchEvent(float relativeX, float relativeY, uint64_t tim
    if (m_player->IsVR())
       return;
 
+   // A finger releases what it pressed, wherever it is lifted (otherwise a flipper would stay up after sliding out of its area)
+   if (!isPressed)
+   {
+      for (const auto& region : m_touchRegionMap)
+         if (region.fingerId == fingerId && IsPressed(region))
+            m_inputActions[region.actionId]->SetDirectState(region.directStateSlot, false);
+      return;
+   }
+
    POINT point;
    point.x = (int)((float)m_player->m_playfieldWnd->GetWidth() * relativeX);
    point.y = (int)((float)m_player->m_playfieldWnd->GetHeight() * relativeY);
-   for (const auto& region : m_touchRegionMap)
+   for (auto& region : m_touchRegionMap)
    {
-      if (const bool wasPressed = m_inputActions[region.actionId]->GetDirectState(region.directStateSlot); wasPressed == isPressed)
-         continue;
       if (!Intersect(region.region, m_player->m_playfieldWnd->GetWidth(), m_player->m_playfieldWnd->GetHeight(), point,
              fmodf(m_player->m_ptable->GetViewSetup().mViewportRotation, 360.0f) != 0.f))
          continue;
-      m_inputActions[region.actionId]->SetDirectState(region.directStateSlot, isPressed);
+      region.fingerId = fingerId; // The last finger holds it
+      if (!IsPressed(region))
+         m_inputActions[region.actionId]->SetDirectState(region.directStateSlot, true);
    }
 }
 
