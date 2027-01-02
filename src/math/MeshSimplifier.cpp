@@ -445,7 +445,7 @@ void MeshSimplifier::SimplifyFamily(std::vector<Part*> family, const float maxEr
       if (!shaded[p])
          continue;
       for (int i = 0; i < 3; i++)
-         weights[i] = 2.5f * maxError / extent;
+         weights[i] = 2.5f * std::sqrt(maxError * std::min(maxError, 0.4f)) / extent;
       for (size_t c = 0; c < partCorners[p].size(); c++)
       {
          const Vertex& v = part.vertices[part.indices[c]];
@@ -615,7 +615,7 @@ bool MeshSimplifier::Simplify(const std::vector<Part*>& group, const float maxEr
    std::vector<float> attributes(vertexCount * nAttributes);
    std::vector<float> weights(nAttributes);
    for (int i = 0; i < 3; i++)
-      weights[i] = 2.5f * maxError / extent;
+      weights[i] = 2.5f * std::sqrt(maxError * std::min(maxError, 0.4f)) / extent;
    for (size_t v = 0; v < vertexCount; v++)
    {
       float* const a = attributes.data() + v * nAttributes;

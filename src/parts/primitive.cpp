@@ -946,11 +946,11 @@ void Primitive::PrepareSimplifiedMeshes(const vector<IEditable *> &parts)
       mesh.unlit = prim->m_d.m_addBlend; // See Render: drawn with the unshaded technique
       mesh.keepOrder = !mesh.unlit && (mat->m_bOpacityActive || (img && !img->IsOpaque())); // Adding gives the same result in any order
       mesh.skipSimplify = isSmall;
-      // Normals are needed by normal maps and probes, and by the reflections of the environment on shiny materials
-      if (!mesh.unlit && prim->m_d.m_szNormalMap.empty() && prim->m_d.m_szReflectionProbe.empty() && prim->m_d.m_szRefractionProbe.empty())
+      // Normals are needed by normal maps and probes (reflections only use them to find the flat areas), and by the reflections of the environment on shiny materials
+      if (!mesh.unlit && prim->m_d.m_szNormalMap.empty() && prim->m_d.m_szRefractionProbe.empty())
       {
          const bool isShiny = mat->m_type == Material::MaterialType::METAL || (mat->m_cGlossy & 0xFFFFFF) != 0 || (mat->m_cClearcoat & 0xFFFFFF) != 0;
-         mesh.normals = prim->m_d.m_disableLightingTop >= 1.f && !isShiny ? MeshSimplifier::Part::Normals::Ignore : MeshSimplifier::Part::Normals::Smooth;
+         mesh.normals = prim->m_d.m_disableLightingTop >= 1.f && !isShiny && prim->m_d.m_szReflectionProbe.empty() ? MeshSimplifier::Part::Normals::Ignore : MeshSimplifier::Part::Normals::Smooth;
       }
    }
    if (meshes.empty())
@@ -975,17 +975,41 @@ void Primitive::PrepareSimplifiedMeshes(const vector<IEditable *> &parts)
          groups[mesh.group].push_back(&mesh);
       }
    std::erase_if(groups, [](const auto &group) { return group.empty(); });
+
+   // The room of a table often has more triangles than the machine, in objects which are several meters away: allow an error which looks the same as on the machine
+   const PinTable *const table = primitives[0]->m_ptable;
+   const float boxMin[3] = { table->m_left, table->m_top, -CMTOVPU(90.f) }, boxMax[3] = { table->m_right, table->m_bottom, CMTOVPU(50.f) };
+   const auto getError = [&](const MeshSimplifier::Part &mesh)
+   {
+      float low[3] = { FLT_MAX, FLT_MAX, FLT_MAX }, high[3] = { -FLT_MAX, -FLT_MAX, -FLT_MAX };
+      for (size_t i = 0; i < mesh.vertexCount; i++)
+         for (int axis = 0; axis < 3; axis++)
+         {
+            const MeshSimplifier::Vertex &v = mesh.vertices[i];
+            const float w = v.x * mesh.world[0][axis] + v.y * mesh.world[1][axis] + v.z * mesh.world[2][axis] + mesh.world[3][axis];
+            low[axis] = min(low[axis], w);
+            high[axis] = max(high[axis], w);
+         }
+      float distance = 0.f;
+      for (int axis = 0; axis < 3; axis++)
+      {
+         const float d = max(0.f, max(low[axis] - boxMax[axis], boxMin[axis] - high[axis]));
+         distance += d * d;
+      }
+      return maxError * clamp(1.f + sqrtf(distance) / CMTOVPU(50.f), 1.f, 60.f);
+   };
    std::ranges::stable_sort(groups, [](const auto &a, const auto &b) { return a.size() * a[0]->indexCount > b.size() * b[0]->indexCount; }); // Longest first, to share the work evenly
    {
       ThreadPool pool(g_app->GetLogicalNumberOfProcessors());
       for (const vector<MeshSimplifier::Part *> &group : groups)
          pool.enqueue(
-            [&group, maxError]()
+            [&group, &getError]()
             {
+               const float error = getError(*group[0]);
                if (group[0]->family >= 0)
-                  MeshSimplifier::SimplifyFamily(group, maxError);
+                  MeshSimplifier::SimplifyFamily(group, error);
                else
-                  MeshSimplifier::SimplifyGroup(group, maxError);
+                  MeshSimplifier::SimplifyGroup(group, error);
             });
    }
    size_t nBefore = 0, nAfter = 0, nVerticesBefore = 0, nVerticesAfter = 0, nDetailed = 0;
