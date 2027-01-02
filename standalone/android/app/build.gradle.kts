@@ -109,7 +109,8 @@ android {
         create("mobile") {
             dimension = "platform"
             buildConfigField("boolean", "IS_VR", "false")
-            manifestPlaceholders["appLabel"] = "@string/app_name"
+            project.findProperty("phoneAppId")?.let { applicationId = it.toString() } // Public builds of a fork
+            manifestPlaceholders["appLabel"] = project.findProperty("phoneAppName")?.toString() ?: "@string/app_name"
         }
     }
 

@@ -2789,7 +2789,6 @@ VRDevice::ViewAdjustMode VRDevice::ToggleViewAdjustMode(ViewAdjustMode mode)
    }
    return m_viewAdjustMode;
 }
-#endif
 
 void VRDevice::ResetView()
 {
@@ -2818,6 +2817,7 @@ void VRDevice::ResetView()
    g_app->m_settings.SetPlayer_LockbarHeight(m_lockbarHeight, false);
    SaveVRSettings(g_app->m_settings);
 }
+#endif
 
 void VRDevice::PlaceAtHologram(const VRTableGrab::Placement& placement, const PinTable* const table)
 {
