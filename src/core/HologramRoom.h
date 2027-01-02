@@ -61,6 +61,12 @@ public:
    static size_t GetTriangleCount() { return s_drawnTriangles; } // Drawn by the last frame
 
    // Persistent room management
+   // For devices which outlive the table
+   static vector<uint64_t> GetKeptTextures(); // Live hash of the ones of the room
+   static void ReleaseKept(); // Before deleting the device when there is no next table
+   static void CancelTableSwitch(); // The table could not be loaded: its hologram stays in the room
+   size_t GetUnreadableCount() const { const std::lock_guard lock(s_mutex); return s_unreadable.size(); }
+
    static void RequestPendingRoomLoad(const string& roomId);
    void ApplyPendingRoomLoad();
    bool LoadPersistentRoom(const string& roomId);
@@ -153,6 +159,9 @@ private:
    static bool s_hasPendingTablePlacement;
    static VRTableGrab::Placement s_pendingTablePlacement;
    static std::optional<PersistentRoom::Manifest> s_activeRoom;
+   static vector<PersistentRoom::MachineEntry> s_unreadable; // Of the active room, kept when it is saved
+   static float s_placementFloor; // Height of the floor the placements were made for, in cm
+   static void SyncFloor(float floorHeight); // The floor may be measured after the room was loaded. Must own the mutex
    static string s_pendingRoomLoadId;
    static std::atomic<bool> s_roomDirty;
    static std::atomic<bool> s_skipSaveOnShutdown;

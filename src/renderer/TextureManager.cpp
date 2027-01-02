@@ -112,3 +112,13 @@ void TextureManager::UnloadAll()
 {
    m_map.clear();
 }
+
+void TextureManager::UnloadAllExcept(const vector<uint64_t>& keptLiveHashes)
+{
+   ankerl::unordered_dense::map<uint64_t, MapEntry> kept;
+   for (const uint64_t hash : keptLiveHashes)
+      if (const Iter it = m_map.find(hash); it != m_map.end())
+         kept.emplace(hash, std::move(it->second));
+   PLOGI << "Textures of the previous table released: " << (m_map.size() - kept.size()) << ", kept: " << kept.size();
+   m_map = std::move(kept);
+}

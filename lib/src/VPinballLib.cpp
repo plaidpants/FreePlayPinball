@@ -16,6 +16,7 @@
 #include "renderer/VRDevice.h"
 #include "renderer/Window.h"
 #endif
+#include "ui/live/LiveUI.h"
 #include "VPXProgress.h"
 #include "WebServer.h"
 
@@ -171,17 +172,17 @@ void VPinballLib::AppIterate()
       mallopt(M_PURGE, 0);
       #endif
 
-      if (switchingTable && m_pendingRoomSwitch) {
-         m_pendingRoomSwitch = false;
-         m_pendingTableSwitch.clear();
-         PLOGI.printf("Deactivating table and returning to Room mode");
+      auto startRoom = [this](const string& message) {
          CComObject<PinTable>::CreateInstance(&m_pTable);
          m_pTable->AddRef();
          m_pTable->m_title = "Holodeck"s;
          m_pTable->m_envEmissionScale = 2.0f;
          new Player(m_pTable, Player::PlayMode::Room);
-         if (g_pplayer)
+         if (g_pplayer) {
+            if (!message.empty() && g_pplayer->m_liveUI)
+               g_pplayer->m_liveUI->PushNotification(message, 6000);
             g_pplayer->GameLoop();
+         }
          else {
             PLOGE.printf("Failed to create Player for Room mode");
             m_pTable->Release();
@@ -191,6 +192,13 @@ void VPinballLib::AppIterate()
             #endif
             SendEvent(VPINBALL_EVENT_PLAYER_CLOSED, nullptr);
          }
+      };
+
+      if (switchingTable && m_pendingRoomSwitch) {
+         m_pendingRoomSwitch = false;
+         m_pendingTableSwitch.clear();
+         PLOGI.printf("Deactivating table and returning to Room mode");
+         startRoom(string());
       }
       else if (switchingTable && !m_pendingTableSwitch.empty()) {
          const std::filesystem::path nextTable = std::move(m_pendingTableSwitch);
@@ -213,6 +221,12 @@ void VPinballLib::AppIterate()
          else {
             PLOGE.printf("Failed to load table for switch: %s", nextTable.string().c_str());
             #if defined(ENABLE_XR) && defined(ENABLE_BGFX)
+            if (HologramRoom::GetActiveRoom().has_value()) {
+               // Stay in the room, where the machine is still a hologram
+               HologramRoom::CancelTableSwitch();
+               startRoom("This table could not be loaded: " + nextTable.stem().string());
+               return;
+            }
             DestroyPersistentVRHost();
             #endif
             SendEvent(VPINBALL_EVENT_PLAYER_CLOSED, nullptr);
@@ -609,7 +623,7 @@ string VPinballLib::ListRoomsJson()
          { "maxMachines", r.maxMachines }
       });
    }
-   return arr.dump();
+   return arr.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
 }
 
 VPINBALL_STATUS VPinballLib::ExtractTableScript(const string& tablePath)
@@ -695,6 +709,8 @@ bool VPinballLib::TakePersistentVRHost(VRDevice*& vrDevice, VPX::Window*& playfi
 
 void VPinballLib::DestroyPersistentVRHost()
 {
+   if (m_persistentRenderDevice)
+      HologramRoom::ReleaseKept(); // They were kept for the next table, and use this device
    if (m_persistentVRDevice)
       m_persistentVRDevice->DiscardVisibilityMask();
    delete m_persistentRenderDevice;

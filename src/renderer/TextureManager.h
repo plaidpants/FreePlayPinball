@@ -27,6 +27,7 @@ public:
    void SetDirty(ITexManCacheable* memtex);
    void UnloadTexture(ITexManCacheable* memtex);
    void UnloadAll();
+   void UnloadAllExcept(const vector<uint64_t>& keptLiveHashes); // When the device outlives the table
 
    vector<ITexManCacheable*> GetLoadedTextures() const;
    bool IsLinearRGB(ITexManCacheable* memtex) const;

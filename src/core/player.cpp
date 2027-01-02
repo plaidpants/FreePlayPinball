@@ -1575,7 +1575,10 @@ Player::~Player()
 
    #if defined(__LIBVPINBALL__) && defined(ENABLE_XR) && defined(ENABLE_BGFX)
    const bool keepVRHost = tableSwitchRequested && IsVR() && m_renderer && m_renderer->m_renderDevice && m_playfieldWnd;
-   if (keepVRHost)
+   #endif
+   #if defined(ENABLE_XR) && defined(ENABLE_BGFX)
+   // Also when the headset session is about to end: the render thread reads the table and the menu, which are deleted below
+   if (IsVR() && m_renderer && m_renderer->m_renderDevice)
       m_renderer->m_renderDevice->EnterVRStandby();
    #endif
 
@@ -1825,7 +1828,7 @@ Player::~Player()
    {
       m_vrDevice->DetachInput(m_pininput);
       RenderDevice* const savedRenderDevice = m_renderer->DetachRenderDevice();
-      savedRenderDevice->ResetForTableSwitch();
+      savedRenderDevice->ResetForTableSwitch(HologramRoom::GetKeptTextures());
       m_renderer = nullptr;
       LockForegroundWindow(false);
       VPinballLib::VPinballLib::Instance().SavePersistentVRHost(m_vrDevice, m_playfieldWnd, savedRenderDevice);

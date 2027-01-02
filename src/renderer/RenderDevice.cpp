@@ -599,7 +599,7 @@ void RenderDevice::ExitVRStandby()
    m_vrStandby = false;
 }
 
-void RenderDevice::ResetForTableSwitch()
+void RenderDevice::ResetForTableSwitch(const vector<uint64_t>& keptTextures)
 {
    if (m_renderFrame)
       m_renderFrame->Discard();
@@ -616,6 +616,8 @@ void RenderDevice::ResetForTableSwitch()
       if (shader)
          shader->ResetSamplersToNull();
    ResetRenderState();
+   // This device is kept but the images of the table are not: without this, each switch would leave all of them in GPU memory
+   m_texMan.UnloadAllExcept(keptTextures);
 }
 
 void RenderDevice::BGFXOpenXRRenderLoop(const bgfx::Init& init)
@@ -651,17 +653,16 @@ void RenderDevice::BGFXOpenXRRenderLoop(const bgfx::Init& init)
             m_outputWnd[0]->SetBackBuffer(vrRenderTarget, false);
             m_framePending = false;
             Jitter::RenderMark(Jitter::Render::Other);
-            m_frameReadySem.acquire();
+            // The semaphore may hold a signal which is not for a frame (end of loading, standby): keep waiting then. Leaving here would remove
+            // the render target while the game logic thread, which was already asked for a frame, is using it
+            do
+               m_frameReadySem.acquire();
+            while (m_renderDeviceAlive && !m_vrStandby && !m_framePending);
             Jitter::RenderMark(Jitter::Render::GameWait);
             m_outputWnd[0]->SetBackBuffer(nullptr, false); // as the vrRenderTarget is not valid outside of this scope
-            if (!m_renderDeviceAlive || m_vrStandby)
-            {
-               m_framePending = true;
-               return;
-            }
             g_pplayer->m_renderProfiler->ExitProfileSection();
             END_SPAN(tagSpanFF)
-            if (!m_framePending)
+            if (!m_renderDeviceAlive || m_vrStandby)
             {
                // Block rendering until we will acquire swapchain again
                m_framePending = true;

@@ -126,6 +126,9 @@ inline static void XrPosef_ToMatrix3D(Matrix3D* result, const XrPosef* pose)
 // Distance between the bottom of the playfield and the border of the lockbar, in centimeters
 static constexpr float LockbarToPlayfield = 5.f;
 
+// A table which is not in a virtual room can be moved up to this distance along each axis, in centimeters
+static constexpr float MaxStandaloneTableDistance = 500.f;
+
 VRDevice::VRDevice(const Settings& settings)
 {
       // Scene offset (vertical rotation and horizontal shift)
@@ -136,8 +139,8 @@ VRDevice::VRDevice(const Settings& settings)
       m_tablePos.z = settings.GetPlayerVR_TableZ();
       m_tablePitch = settings.GetPlayerVR_TablePitch();
       m_tableYaw = settings.GetPlayerVR_TableYaw();
-      // Recover if global standalone settings were previously polluted by a far-away Virtual Arcade Holodeck coordinate (>2m from origin)
-      if (hypotf(m_tablePos.x, m_tablePos.y) > 200.f)
+      // Recover if global standalone settings were previously polluted by a far-away Virtual Arcade Holodeck coordinate
+      if (fabsf(m_tablePos.x) > MaxStandaloneTableDistance || fabsf(m_tablePos.y) > MaxStandaloneTableDistance)
       {
          m_orientation = Settings::GetPlayerVR_Orientation_Default();
          m_tablePos.x = Settings::GetPlayerVR_TableX_Default();
@@ -2403,8 +2406,9 @@ void VRDevice::UpdateTableGrab()
       return;
    m_tableYaw = placement.yaw;
    m_tablePitch = placement.pitch;
-   m_tablePos.x = clamp(placement.x, -2500.f, 2500.f);
-   m_tablePos.y = clamp(placement.y, -2500.f, 2500.f);
+   const float maxDistance = allowBelowFloor ? MaxStandaloneTableDistance : 2500.f; // Without a room, so that it is still accepted when the settings are read
+   m_tablePos.x = clamp(placement.x, -maxDistance, maxDistance);
+   m_tablePos.y = clamp(placement.y, -maxDistance, maxDistance);
    if (!m_fitLockbar)
       m_tableScale = placement.scale;
    m_tablePos.z = clamp(placement.height - GetFloorHeight() - GetStandingLockbarHeight(ComputeScale()), -150.f, 150.f);

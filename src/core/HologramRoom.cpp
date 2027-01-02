@@ -46,6 +46,8 @@ std::atomic<bool> HologramRoom::s_shown = false;
 bool HologramRoom::s_hasPendingTablePlacement = false;
 VRTableGrab::Placement HologramRoom::s_pendingTablePlacement {};
 std::optional<PersistentRoom::Manifest> HologramRoom::s_activeRoom;
+vector<PersistentRoom::MachineEntry> HologramRoom::s_unreadable;
+float HologramRoom::s_placementFloor = 0.f;
 string HologramRoom::s_pendingRoomLoadId;
 std::atomic<bool> HologramRoom::s_roomDirty = false;
 std::atomic<bool> HologramRoom::s_skipSaveOnShutdown = false;
@@ -217,9 +219,64 @@ HologramRoom::~HologramRoom()
       s_instances.clear();
       s_arcadeEnv.Release();
       s_activeRoom.reset();
+      s_unreadable.clear();
       s_selectedIndex = -1;
       s_shown = false;
    }
+}
+
+vector<uint64_t> HologramRoom::GetKeptTextures()
+{
+   const std::lock_guard lock(s_mutex);
+   vector<uint64_t> hashes;
+   const auto add = [&hashes](const std::shared_ptr<BaseTexture>& texture)
+   {
+      if (texture)
+         hashes.push_back(texture->GetLiveHash());
+   };
+   for (const Instance& instance : s_instances)
+   {
+      add(instance.model->atlas);
+      add(instance.model->display);
+   }
+   add(s_holodeckEnvTex);
+   add(s_holodeckRadianceTex);
+   for (const std::shared_ptr<BaseTexture>& texture : s_arcadeEnv.GetTextures())
+      add(texture);
+   return hashes;
+}
+
+void HologramRoom::ReleaseKept()
+{
+   const std::lock_guard lock(s_mutex);
+   for (const Instance& instance : s_instances)
+      instance.model->Release();
+   s_instances.clear();
+   s_arcadeEnv.Release();
+   s_activeRoom.reset();
+   s_unreadable.clear();
+   s_pendingRoomLoadId.clear();
+   s_hasPendingTablePlacement = false;
+   s_roomDirty = false;
+   s_skipSaveOnShutdown = false;
+   s_selectedIndex = -1;
+   s_shown = false;
+}
+
+void HologramRoom::CancelTableSwitch()
+{
+   const std::lock_guard lock(s_mutex);
+   for (Instance& instance : s_instances)
+      instance.switchingOut = false;
+   s_hasPendingTablePlacement = false;
+}
+
+void HologramRoom::SyncFloor(const float floorHeight)
+{
+   if (const float delta = floorHeight - s_placementFloor; delta != 0.f)
+      for (Instance& instance : s_instances)
+         instance.placement.height += delta;
+   s_placementFloor = floorHeight;
 }
 
 bool HologramRoom::IsSupported() { return g_isMobile && g_pplayer && g_pplayer->m_vrDevice && g_pplayer->m_renderer->m_renderDevice->m_basicShader->HasHologramPrograms(); }
@@ -471,6 +528,7 @@ bool HologramRoom::OpenTable(const std::filesystem::path& tablePath)
                   curPlacement.scale = vr->GetTableScale();
 
                   const std::lock_guard lock(s_mutex);
+                  SyncFloor(floorHeight);
                   Instance& outInst = s_instances.emplace_back();
                   outInst.model = std::move(outModel);
                   outInst.placement = curPlacement;
@@ -615,6 +673,7 @@ bool HologramRoom::Add(const std::filesystem::path& path)
    int totalAfter = 0;
    {
       const std::lock_guard lock(s_mutex);
+      SyncFloor(floorHeight);
       Instance& instance = s_instances.emplace_back();
       instance.model = std::move(model);
       instance.subRoom = targetSubRoom;
@@ -673,6 +732,7 @@ void HologramRoom::RemoveAll()
       for (const Instance& instance : s_instances)
          instance.model->Release();
       s_instances.clear();
+      s_unreadable.clear();
       s_selectedIndex = -1;
    }
    s_roomDirty = true;
@@ -711,6 +771,7 @@ bool HologramRoom::LoadPersistentRoom(const string& roomId)
    const std::filesystem::path hologramsDir = GetFolder();
    std::unordered_map<string, std::shared_ptr<Model>> loadedModels;
    vector<Instance> newInstances;
+   vector<PersistentRoom::MachineEntry> unreadable;
    const string activeStem = m_player && !m_player->IsRoomMode() && m_player->m_ptable
       ? lowerCase(m_player->m_ptable->m_filename.stem().string())
       : string();
@@ -737,6 +798,7 @@ bool HologramRoom::LoadPersistentRoom(const string& roomId)
          if (!hologram)
          {
             PLOGW << "Skipping missing/unreadable hologram in room '" << manifest->name << "': " << fullPath.string();
+            unreadable.push_back(entry);
             continue;
          }
          model = std::make_shared<Model>();
@@ -769,6 +831,8 @@ bool HologramRoom::LoadPersistentRoom(const string& roomId)
       for (const Instance& old : s_instances)
          old.model->Release();
       s_instances = std::move(newInstances);
+      s_unreadable = std::move(unreadable);
+      s_placementFloor = floorHeight;
       s_activeRoom = *manifest;
       s_selectedIndex = -1;
       s_roomDirty = false;
@@ -844,6 +908,7 @@ bool HologramRoom::SaveActiveRoom()
          s_roomDirty = false;
          return false;
       }
+      SyncFloor(floorHeight);
       manifest = *s_activeRoom;
       manifest.machines.clear();
       std::unordered_set<string> savedFiles;
@@ -899,6 +964,14 @@ bool HologramRoom::SaveActiveRoom()
             manifest.machines.push_back(std::move(entry));
          }
       }
+   }
+
+   // Machines which could not be read are not lost: their file may come back, or be recorded again
+   {
+      const std::lock_guard lock(s_mutex);
+      std::erase_if(s_unreadable, [&manifest](const PersistentRoom::MachineEntry& entry)
+         { return std::ranges::any_of(manifest.machines, [&entry](const PersistentRoom::MachineEntry& e) { return lowerCase(e.hologramFile) == lowerCase(entry.hologramFile); }); });
+      manifest.machines.insert(manifest.machines.end(), s_unreadable.begin(), s_unreadable.end());
    }
 
    const bool ok = PersistentRoom::SaveRoom(manifest);
@@ -1055,8 +1128,11 @@ bool HologramRoom::SwitchTo(const size_t instanceIndex)
    std::shared_ptr<Model> targetModel;
    std::shared_ptr<Model> outgoingModel;
    VRTableGrab::Placement targetPlacement {};
+   const VRDevice* const vr = m_player->m_vrDevice;
+   const float oldFloor = vr->GetRoomFloorHeight();
    {
       const std::lock_guard lock(s_mutex);
+      SyncFloor(oldFloor);
       if (instanceIndex >= s_instances.size())
          return false;
       targetModel = s_instances[instanceIndex].model;
@@ -1097,8 +1173,6 @@ bool HologramRoom::SwitchTo(const size_t instanceIndex)
       }
    }
 
-   const VRDevice* const vr = m_player->m_vrDevice;
-   const float oldFloor = vr->GetRoomFloorHeight();
    VRTableGrab::Placement currentPlacement {};
    if (!fromRoomMode)
    {
@@ -1208,6 +1282,7 @@ bool HologramRoom::DeactivateActiveTable()
       currentPlacement.scale = vr->GetTableScale();
 
       const std::lock_guard lock(s_mutex);
+      SyncFloor(oldFloor);
       Instance& outgoingInstance = s_instances.emplace_back();
       outgoingInstance.model = std::move(outgoingModel);
       outgoingInstance.placement = currentPlacement;
@@ -1246,6 +1321,7 @@ void HologramRoom::PlaceAllOnFloor(const float floorHeight)
    const std::lock_guard lock(s_mutex);
    for (Instance& instance : s_instances)
       instance.placement.height = floorHeight;
+   s_placementFloor = floorHeight;
    s_roomDirty = true;
 }
 
@@ -1354,6 +1430,7 @@ void HologramRoom::Model::UpdateDisplay(const size_t sample)
 void HologramRoom::Render(Renderer* const renderer, const bool isLoading)
 {
    const std::lock_guard lock(s_mutex);
+   SyncFloor(m_player->m_vrDevice->GetRoomFloorHeight());
    const bool isArcade = s_activeRoom.has_value() && s_activeRoom->IsVirtualArcade();
    m_player->m_vrDevice->SetSceneRange((s_instances.empty() && !isArcade) ? 0.f : 18.f);
    s_shown = !s_instances.empty() || isArcade;
@@ -1368,13 +1445,13 @@ void HologramRoom::Render(Renderer* const renderer, const bool isLoading)
 
    const float floorHeight = m_player->m_vrDevice->GetRoomFloorHeight();
    const bool inPlayZone = !m_player->IsRoomMode() && m_player->m_vrDevice->IsInPlayZone();
-   int viewerSubRoom = 0;
+   Vertex3Ds viewer { 0.f, 0.f, 0.f };
+   const auto isSubRoomVisible = [&viewer](const int subRoom) { return ArcadeEnvironment::IsSubRoomVisible(viewer.x, viewer.z, subRoom); };
    bool teleportActive = false;
    if (isArcade)
    {
       s_arcadeEnv.Render(renderer, floorHeight);
-      const Vertex3Ds headPos = m_player->m_vrDevice->GetWorldHeadPosition();
-      viewerSubRoom = ArcadeEnvironment::GetSubRoomAt(headPos.x, headPos.z);
+      viewer = m_player->m_vrDevice->GetWorldHeadPosition();
       Vertex3Ds tpOrigin, tpTarget;
       float tpFacingYaw = 0.f;
       bool tpValid = false;
@@ -1396,7 +1473,7 @@ void HologramRoom::Render(Renderer* const renderer, const bool isLoading)
          {
             if (inst.switchingOut || !inst.model || !inst.model->hologram)
                continue;
-            if (!ArcadeEnvironment::IsSubRoomVisible(viewerSubRoom, inst.subRoom))
+            if (!isSubRoomVisible(inst.subRoom))
                continue;
             float bMinX, bMaxX, bMinZ, bMaxZ;
             GetCabinetFootprintXZ(*inst.model->hologram, bMinX, bMaxX, bMinZ, bMaxZ);
@@ -1414,7 +1491,7 @@ void HologramRoom::Render(Renderer* const renderer, const bool isLoading)
             const float yawDeg = RADTOANG(atan2f(-right.z, right.x));
             const float scale = m_player->m_vrDevice->GetTableScale();
             const int activeSubRoom = ArcadeEnvironment::GetSubRoomAt(-0.01f * plX, -0.01f * plY);
-            if (ArcadeEnvironment::IsSubRoomVisible(viewerSubRoom, activeSubRoom))
+            if (isSubRoomVisible(activeSubRoom))
             {
                const float halfL = clamp(0.5f * (tbl->m_bottom - tbl->m_top) * VPUToMeters + 0.08f, 0.45f, 0.72f);
                addSpot(plX, plY, yawDeg, scale, halfL);
@@ -1444,7 +1521,7 @@ void HologramRoom::Render(Renderer* const renderer, const bool isLoading)
             }
          if (!selInst && s_selectedIndex >= 0 && static_cast<size_t>(s_selectedIndex) < s_instances.size() && !s_instances[s_selectedIndex].switchingOut)
             selInst = &s_instances[s_selectedIndex];
-         if (selInst && (!isArcade || ArcadeEnvironment::IsSubRoomVisible(viewerSubRoom, selInst->subRoom)))
+         if (selInst && (!isArcade || isSubRoomVisible(selInst->subRoom)))
          {
             visibleSelInst = selInst;
             hasSelection = true;
@@ -1461,7 +1538,7 @@ void HologramRoom::Render(Renderer* const renderer, const bool isLoading)
             const float wx = center.x * VPUToMeters;
             const float wz = center.z * VPUToMeters;
             const int activeSubRoom = ArcadeEnvironment::GetSubRoomAt(wx, wz);
-            if (!isArcade || ArcadeEnvironment::IsSubRoomVisible(viewerSubRoom, activeSubRoom))
+            if (!isArcade || isSubRoomVisible(activeSubRoom))
             {
                hasSelection = true;
                selCenter = { wx, 0.f, wz };
@@ -1510,7 +1587,7 @@ void HologramRoom::Render(Renderer* const renderer, const bool isLoading)
             const float wx = center.x * VPUToMeters;
             const float wz = center.z * VPUToMeters;
             const int activeSubRoom = ArcadeEnvironment::GetSubRoomAt(wx, wz);
-            if (!isArcade || ArcadeEnvironment::IsSubRoomVisible(viewerSubRoom, activeSubRoom))
+            if (!isArcade || isSubRoomVisible(activeSubRoom))
             {
                const float sc = max(m_player->m_vrDevice->GetTableScale(), 0.20f);
                const bool nearTable = m_player->m_vrDevice->IsNearActiveTable();
@@ -1623,7 +1700,7 @@ void HologramRoom::Render(Renderer* const renderer, const bool isLoading)
    vector<Visible> visible;
    for (Instance& instance : s_instances)
    {
-      if (isArcade && !ArcadeEnvironment::IsSubRoomVisible(viewerSubRoom, instance.subRoom))
+      if (isArcade && !isSubRoomVisible(instance.subRoom))
          continue;
       if (!instance.model->Setup(renderer))
          continue;

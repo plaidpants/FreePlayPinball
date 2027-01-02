@@ -349,7 +349,7 @@ public:
    bool m_frameNoPresent = false; // Flag set when the next frame should be submitted without VBlank sync disabled
    std::binary_semaphore m_rendererInitialized { 0 }; // Semaphore to signal when the renderer is initialized
    std::binary_semaphore m_renderThreadStopped { 0 }; // Semaphore signaled by the render thread when it has left its render loop, so the destructor can free render resources without racing in-flight rendering
-   std::binary_semaphore m_frameReadySem { 0 }; // Semaphore to signal when a frame is ready to be submitted
+   std::counting_semaphore<> m_frameReadySem { 0 }; // Semaphore to signal when a frame is ready to be submitted, or that the state of the render loop was changed (so there may be more signals than frames)
    std::mutex m_frameMutex; // Mutex to lock acces to retained render frame between logic thread and render thread
 
    bgfx::ProgramHandle m_srgbMipmapProgram = BGFX_INVALID_HANDLE;
@@ -372,7 +372,7 @@ public:
    void EnterVRStandby();
    void ExitVRStandby();
    bool IsInVRStandby() const { return m_vrStandby; }
-   void ResetForTableSwitch();
+   void ResetForTableSwitch(const vector<uint64_t>& keptTextures); // Live hash of the textures which do not belong to the table
 private:
    void BGFXOpenXRRenderLoop(const bgfx::Init& init);
    class VRDevice* m_vrDevice = nullptr;

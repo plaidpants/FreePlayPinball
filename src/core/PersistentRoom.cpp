@@ -205,7 +205,7 @@ bool SaveRoom(const Manifest& manifest)
       PLOGE << "Failed to open room manifest for writing: " << tmpPath.string();
       return false;
    }
-   out << j.dump(2);
+   out << j.dump(2, ' ', false, nlohmann::json::error_handler_t::replace); // File names which are not UTF-8 would throw otherwise
    out.close();
    if (!out)
    {

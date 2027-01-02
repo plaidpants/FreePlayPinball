@@ -154,14 +154,42 @@ int ArcadeEnvironment::GetSubRoomAt(const float x, const float z)
    return 2;
 }
 
-bool ArcadeEnvironment::IsSubRoomVisible(const int viewerSubRoom, const int targetSubRoom)
+bool ArcadeEnvironment::IsSubRoomVisible(const float viewerX, const float viewerZ, const int targetSubRoom)
 {
+   const int viewerSubRoom = GetSubRoomAt(viewerX, viewerZ);
    if (viewerSubRoom == targetSubRoom)
       return true;
-   // L-shaped offset doorway occlusion: Room 0 and Room 2 cannot see each other
-   if ((viewerSubRoom == 0 && targetSubRoom == 2) || (viewerSubRoom == 2 && targetSubRoom == 0))
-      return false;
-   return true;
+   if (viewerSubRoom == 1 || targetSubRoom == 1)
+      return true;
+   // Room 0 and Room 2 only see each other through both doorways: look for a line of sight, as a range of slopes dz/dx (always positive between these
+   // rooms) which goes through the two sides of each doorway. The doorways are a bit enlarged, for the two eyes and to not pop when walking
+   constexpr float halfWall = 0.12f, margin = 0.12f;
+   float minSlope = 0.f, maxSlope = 1e6f;
+   for (const float side : { -halfWall, halfWall })
+   {
+      // Doorway of Room 0, on a wall of constant x
+      const float dx = 3.5f + side - viewerX;
+      if (viewerSubRoom == 0 ? dx > 0.01f : dx < -0.01f) // Otherwise already passed
+      {
+         const float a = (kDoor01MinZ - margin - viewerZ) / dx, b = (kDoor01MaxZ + margin - viewerZ) / dx;
+         minSlope = max(minSlope, min(a, b));
+         maxSlope = min(maxSlope, max(a, b));
+      }
+      // Doorway of Room 2, on a wall of constant z
+      const float dz = 2.2f + side - viewerZ;
+      if (viewerSubRoom == 0 ? dz > 0.01f : dz < -0.01f)
+      {
+         const float direction = viewerSubRoom == 0 ? 1.f : -1.f; // Distances along x and z are positive in this direction
+         const float a = direction * (kDoor12MinX - margin - viewerX), b = direction * (kDoor12MaxX + margin - viewerX);
+         const float nearX = min(a, b), farX = max(a, b);
+         if (farX <= 0.01f)
+            return false;
+         minSlope = max(minSlope, direction * dz / farX);
+         if (nearX > 0.01f)
+            maxSlope = min(maxSlope, direction * dz / nearX);
+      }
+   }
+   return minSlope < maxSlope;
 }
 
 bool ArcadeEnvironment::IsWalkable(const float x, const float z, const float margin)
@@ -253,6 +281,14 @@ void ArcadeEnvironment::Release()
       slot.mesh = nullptr;
    }
    m_builtForDevice = nullptr;
+}
+
+std::vector<std::shared_ptr<BaseTexture>> ArcadeEnvironment::GetTextures() const
+{
+   std::vector<std::shared_ptr<BaseTexture>> textures { m_carpetTex, m_wallTex, m_neonTex, m_posterAtlasTex };
+   for (const BillboardSlot& slot : m_billboardSlots)
+      textures.push_back(slot.tex);
+   return textures;
 }
 
 void ArcadeEnvironment::BuildTextures()
@@ -1234,8 +1270,6 @@ void ArcadeEnvironment::RenderHoverBillboards(Renderer* const renderer, const Ve
       if (slot.key != key || !slot.tex || slot.tex->width() != W || slot.tex->height() != H)
       {
          slot.key = key;
-         if (slot.tex && (slot.tex->width() != W || slot.tex->height() != H))
-            slot.tex.reset();
          std::vector<uint32_t> px(W * H, PackRGBA(0, 0, 0, 0));
          const uint32_t bg = PackRGBA(10, 12, 24, 224);
          const uint32_t border = bb.cyanBorder ? PackRGBA(40, 235, 255, 255) : PackRGBA(255, 205, 55, 255);

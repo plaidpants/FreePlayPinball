@@ -62,11 +62,11 @@ uint64_t HashWorldTriangle(const MeshSimplifier::Part& part, const unsigned int 
       std::array<uint32_t, 3> out;
       for (int axis = 0; axis < 3; axis++)
       {
-         float w = v.x * part.world[0][axis] + v.y * part.world[1][axis] + v.z * part.world[2][axis] + part.world[3][axis];
-         if (w == 0.f)
-            w = 0.f; // Canonicalize -0.0f
+         const float w = v.x * part.world[0][axis] + v.y * part.world[1][axis] + v.z * part.world[2][axis] + part.world[3][axis];
          uint32_t bits;
          std::memcpy(&bits, &w, sizeof(bits));
+         if (bits == 0x80000000u)
+            bits = 0u; // -0 is the same as 0. Done on the bits, as the sign of zeros is ignored by the compiler (fast math)
          out[axis] = bits;
       }
       return out;

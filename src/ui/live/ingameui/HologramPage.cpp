@@ -47,6 +47,8 @@ void HologramPage::BuildPage()
       const size_t totalMachines = HologramRoom::GetCount() + (isRoomMode ? 0 : 1);
       AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Header,
          std::format("Holodeck: {} ({}/{})", activeRoom->name, totalMachines, activeRoom->maxMachines)));
+      if (const size_t unreadable = room->GetUnreadableCount(); unreadable > 0)
+         AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Info, std::format("{} saved machine(s) not shown: record their hologram again to get them back", unreadable)));
       AddItem(std::make_unique<InGameUIItem>("Save Holodeck Layout"s,
          "Save the current positions and scales of all machines in this Holodeck"s,
          [this, room]()

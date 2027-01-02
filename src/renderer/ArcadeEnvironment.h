@@ -14,7 +14,7 @@ class Renderer;
 
 // Procedural 3-sub-room Virtual Arcade Holodeck environment (glow-in-the-dark neon carpet,
 // dark walls with neon trim strips, and framed retro arcade posters).
-// Designed with an L-shaped offset-doorway floorplan so Room 0 and Room 2 mutually occlude
+// Designed with an L-shaped offset-doorway floorplan so Room 0 and Room 2 mostly occlude
 // each other (max 4 pinball machines per sub-room, zero loading between rooms).
 class ArcadeEnvironment final
 {
@@ -32,7 +32,7 @@ public:
    // Floorplan bounds (meters, tracking/world space)
    static RoomBounds GetSubRoomBounds(int subRoom);
    static int GetSubRoomAt(float x, float z);
-   static bool IsSubRoomVisible(int viewerSubRoom, int targetSubRoom);
+   static bool IsSubRoomVisible(float viewerX, float viewerZ, int targetSubRoom);
    static bool IsWalkable(float x, float z, float margin = 0.35f);
    // Returns true if the horizontal segment (x0,z0)->(x1,z1) does not cross any solid arcade wall
    static bool HasLineOfSight(float x0, float z0, float x1, float z1);
@@ -42,6 +42,7 @@ public:
    // Renders the Virtual Arcade geometry (carpet, walls, ceiling, neon trim, posters) in tracking space
    void Render(Renderer* renderer, float floorHeightCm);
    void Release();
+   std::vector<std::shared_ptr<BaseTexture>> GetTextures() const; // In use, null if not created yet
 
    // Optional teleport arc + landing ring + orientation arrow preview (in tracking/world space, meters)
    struct PlaySpot
