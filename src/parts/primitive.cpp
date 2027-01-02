@@ -915,7 +915,7 @@ void Primitive::PrepareSimplifiedMeshes(const vector<IEditable *> &parts)
 {
    static_assert(sizeof(MeshSimplifier::Vertex) == sizeof(Vertex3D_NoTex2));
    constexpr size_t minTriangles = 400; // Nothing to gain on simple parts
-   constexpr float maxError = 0.25f; // 0.13mm, a fraction of a pixel of a headset when looking from 50cm
+   float maxError = 0.25f; // 0.13mm, a fraction of a pixel of a headset when looking from 50cm
    const uint64_t start = usec();
    vector<Primitive *> primitives;
    vector<MeshSimplifier::Part> meshes;
@@ -946,27 +946,53 @@ void Primitive::PrepareSimplifiedMeshes(const vector<IEditable *> &parts)
       mesh.unlit = prim->m_d.m_addBlend; // See Render: drawn with the unshaded technique
       mesh.keepOrder = !mesh.unlit && (mat->m_bOpacityActive || (img && !img->IsOpaque())); // Adding gives the same result in any order
       mesh.skipSimplify = isSmall;
+      // Normals are needed by normal maps and probes, and by the reflections of the environment on shiny materials
+      if (!mesh.unlit && prim->m_d.m_szNormalMap.empty() && prim->m_d.m_szReflectionProbe.empty() && prim->m_d.m_szRefractionProbe.empty())
+      {
+         const bool isShiny = mat->m_type == Material::MaterialType::METAL || (mat->m_cGlossy & 0xFFFFFF) != 0 || (mat->m_cClearcoat & 0xFFFFFF) != 0;
+         mesh.normals = prim->m_d.m_disableLightingTop >= 1.f && !isShiny ? MeshSimplifier::Part::Normals::Ignore : MeshSimplifier::Part::Normals::Smooth;
+      }
    }
    if (meshes.empty())
       return;
    const int nGroups = MeshSimplifier::FindGroups(meshes);
    if (nGroups == 0)
       return;
-   vector<vector<MeshSimplifier::Part *>> groups(nGroups);
+   if (nTotal > 1000000)
+      maxError = 0.4f; // Still less than half a pixel. These tables are too heavy to be displayed at the full resolution, which loses far more
+   vector<vector<MeshSimplifier::Part *>> groups(nGroups + meshes.size()); // Groups, then families
+   size_t nFamilies = 0, nLocked = 0;
    for (MeshSimplifier::Part &mesh : meshes)
-      if (mesh.group >= 0)
+      if (mesh.family >= 0)
+      {
+         vector<MeshSimplifier::Part *> &family = groups[nGroups + mesh.family];
+         nFamilies += family.empty() ? 1 : 0;
+         family.push_back(&mesh);
+      }
+      else if (mesh.group >= 0)
+      {
+         nLocked += mesh.keepTriangles ? 1 : 0;
          groups[mesh.group].push_back(&mesh);
+      }
+   std::erase_if(groups, [](const auto &group) { return group.empty(); });
    std::ranges::stable_sort(groups, [](const auto &a, const auto &b) { return a.size() * a[0]->indexCount > b.size() * b[0]->indexCount; }); // Longest first, to share the work evenly
    {
       ThreadPool pool(g_app->GetLogicalNumberOfProcessors());
       for (const vector<MeshSimplifier::Part *> &group : groups)
-         pool.enqueue([&group]() { MeshSimplifier::SimplifyGroup(group, maxError); });
+         pool.enqueue(
+            [&group, maxError]()
+            {
+               if (group[0]->family >= 0)
+                  MeshSimplifier::SimplifyFamily(group, maxError);
+               else
+                  MeshSimplifier::SimplifyGroup(group, maxError);
+            });
    }
    size_t nBefore = 0, nAfter = 0, nVerticesBefore = 0, nVerticesAfter = 0, nDetailed = 0;
    for (size_t i = 0; i < meshes.size(); i++)
    {
       const MeshSimplifier::Part &mesh = meshes[i];
-      if (mesh.skipSimplify)
+      if (mesh.skipSimplify && mesh.newIndices.empty())
          continue;
       nDetailed++;
       const size_t before = mesh.indexCount / 3, after = mesh.newIndices.empty() ? before : mesh.newIndices.size() / 3;
@@ -977,7 +1003,8 @@ void Primitive::PrepareSimplifiedMeshes(const vector<IEditable *> &parts)
       #ifndef QUEST_RELEASE
       if (before >= 5000)
       {
-         PLOGI << std::format("Simplified part '{}' ({}{}{}): {} -> {} triangles, {} -> {} vertices", primitives[i]->GetName(), mesh.group, mesh.keepOrder ? ", ordered" : "", mesh.keepTriangles ? ", locked" : "", before, after, mesh.vertexCount,
+         PLOGI << std::format("Simplified part '{}' ({}{}{}{}{}): {} -> {} triangles, {} -> {} vertices", primitives[i]->GetName(), mesh.group, mesh.keepOrder ? ", ordered" : "", mesh.keepTriangles ? ", locked" : "", mesh.family >= 0 ? std::format(", family {}", mesh.family) : ""s,
+            mesh.normals == MeshSimplifier::Part::Normals::Ignore ? ", baked" : mesh.normals == MeshSimplifier::Part::Normals::Smooth ? ", smooth" : "", before, after, mesh.vertexCount,
             mesh.newIndices.empty() ? mesh.vertexCount : mesh.newVertices.size());
       }
       #endif
@@ -987,7 +1014,7 @@ void Primitive::PrepareSimplifiedMeshes(const vector<IEditable *> &parts)
       primitives[i]->m_simplifiedVertices.assign(vertices, vertices + mesh.newVertices.size());
       primitives[i]->m_simplifiedIndices = mesh.newIndices;
    }
-   PLOGI << std::format("Simplified parts: {} detailed parts in {} groups, {} k -> {} k triangles ({} k in the whole table), {} k -> {} k vertices, in {:.1f} s", nDetailed, nGroups, nBefore / 1000, nAfter / 1000, nTotal / 1000, nVerticesBefore / 1000, nVerticesAfter / 1000,
+   PLOGI << std::format("Simplified parts: {} detailed parts in {} groups ({} families, {} locked, error {:.2f}), {} k -> {} k triangles ({} k in the whole table), {} k -> {} k vertices, in {:.1f} s", nDetailed, nGroups, nFamilies, nLocked, maxError, nBefore / 1000, nAfter / 1000, nTotal / 1000, nVerticesBefore / 1000, nVerticesAfter / 1000,
       static_cast<double>(usec() - start) * 1e-6);
 }
 

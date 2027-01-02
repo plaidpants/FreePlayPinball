@@ -2166,6 +2166,11 @@ void VRDevice::UpdateAutoResolution(const XrFrameState& frameState, const bool i
    if (m_autoResolutionLogTime >= logPeriod)
    {
       m_autoResolutionLogTime = 0.f;
+      #if defined(ENABLE_BGFX) && !defined(QUEST_RELEASE)
+      // Details from time to time: what is drawn, and the GPU time of each pass
+      if (static int nLogs = 0; nLogs++ % 4 == 2 && g_pplayer && g_pplayer->m_renderer)
+         g_pplayer->m_renderer->m_renderDevice->m_logPerformanceDetails = true;
+      #endif
       PLOGI << std::format("Performance: {:.1f} ms per frame, scale {:.1f}, late frames: {:.1f}%, GPU: {:.1f} ms, CPU: {:.1f} ms, fast shading: {}, half reflections: {}, simplified parts: {}, refractions: {}, holograms: {} ({}k triangles)", static_cast<double>(frameState.predictedDisplayPeriod) * 1e-6,
          m_autoResolution.GetScale(), 100.f * m_autoResolution.GetLate(), gpuMs, QueryPerformanceMetric(m_cpuTimePath), Shader::m_useFastPrograms ? "on" : "off", RenderProbe::m_halfResolutionReflections ? "on" : "off", Primitive::m_useSimplifiedMeshes ? "on" : "off", RenderProbe::m_useRefractions ? "on" : "off",
          #if defined(ENABLE_BGFX)
