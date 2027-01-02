@@ -327,6 +327,7 @@ public:
 
       m_viewAdjustModeChanged = false;
       const uint64_t now = usec();
+      m_sticksUs = now;
       if (m_viewAdjustHandler && m_lastUpdateUs != 0)
          m_viewAdjustHandler(m_viewAdjustAxes[0], m_viewAdjustAxes[1], m_viewAdjustAxes[2], m_viewAdjustAxes[3], std::min(static_cast<float>(now - m_lastUpdateUs) * 1e-6f, 0.1f));
       m_lastUpdateUs = now;
@@ -345,7 +346,9 @@ public:
    bool IsViewAdjustGripHeld(const int hand) const { return m_viewAdjustGrips[hand]; }
    bool IsGripHeld(const int hand) const { return m_grips[hand]; }
    bool IsTriggerHeld(const int hand) const { return m_triggers[hand]; }
-   float GetStickAxis(const int axis) const { return (axis >= 0 && axis < 4) ? m_sticks[axis].load() : 0.f; }
+   // False when the controllers are not read anymore (while a table is loading or closing): the last position must not keep moving the player
+   bool AreSticksLive() const { return m_sticksUs.load() + 200000 > usec(); }
+   float GetStickAxis(const int axis) const { return (axis >= 0 && axis < 4 && AreSticksLive()) ? m_sticks[axis].load() : 0.f; }
    void SetGameplayInputEnabled(const bool enabled) { m_gameplayInputEnabled = enabled; }
    void SetUIOpen(const bool open) { m_uiOpen = open; }
    void SetSessionActive(const bool active) { m_sessionActive.store(active, std::memory_order_release); }
@@ -435,6 +438,7 @@ private:
    std::atomic<bool> m_grips[2] = { false, false };
    std::atomic<bool> m_triggers[2] = { false, false };
    std::atomic<float> m_sticks[4] = { 0.f, 0.f, 0.f, 0.f };
+   std::atomic<uint64_t> m_sticksUs = 0; // When the sticks were last read
    std::atomic<bool> m_gameplayInputEnabled = true;
    std::atomic<bool> m_uiOpen = false;
    std::atomic<bool> m_sessionActive = false;

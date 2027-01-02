@@ -1741,7 +1741,7 @@ void VRDevice::RenderFrame(RenderDevice* rd, const std::function<void(RenderTarg
             const bool isArcadeHolodeck = activeRoom.has_value() && activeRoom->IsVirtualArcade();
             const bool liveUIOpen = g_pplayer && g_pplayer->m_liveUI && g_pplayer->m_liveUI->IsOpened();
             const bool isRoomMode = g_pplayer && g_pplayer->IsRoomMode();
-            const bool locomotionAllowed = isArcadeHolodeck && !liveUIOpen && (m_grabEnabled || isRoomMode || !m_inPlayZone);
+            const bool locomotionAllowed = isArcadeHolodeck && !liveUIOpen && m_xrInputHandler && m_xrInputHandler->AreSticksLive() && (m_grabEnabled || isRoomMode || !m_inPlayZone);
             UpdateArcadeLocomotion(locomotionAllowed, views[0].pose);
          }
 
