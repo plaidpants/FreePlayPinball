@@ -220,6 +220,7 @@ public:
    // Mixed reality: only the machine is shown, the VR room of the table (room space parts, or parts lying outside of the machine) is hidden
    // to let the real room be seen. Computed on demand since tables build their room when their script starts.
    bool IsVRRoomPart(const IEditable *editable);
+   void InvalidateVRRoomParts() { m_vrRoomPartsValid = false; } // Parts may have been moved or shown since they were sorted
    void IdentifyVRBackglassArtwork();
    void ReplaceVRBackglassPlaceholders();
 

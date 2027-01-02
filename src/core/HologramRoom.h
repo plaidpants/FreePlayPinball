@@ -218,6 +218,8 @@ private:
    void Sample();
    void SampleDisplay();
    float GetLevel(const RecordedPart& recorded) const;
+   float GetUnlitLevel(const class Primitive* primitive) const; // When it is visible
+   vector<string> m_litLightmaps; // Name of the baked lights (LM_light_part) which were seen while recording
    bool Capture(); // Returns true when everything was captured
    void CapturePart(RecordedPart& recorded);
    void CaptureShape(RecordedPart& recorded);

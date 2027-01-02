@@ -2278,6 +2278,7 @@ void HologramRoom::StartRecording()
 {
    PinTable* const table = m_player->m_ptable;
    Renderer* const renderer = m_player->m_renderer.get();
+   m_player->InvalidateVRRoomParts();
    m_parts.clear();
    m_spots.clear();
    m_imageIndices.clear();
@@ -2381,6 +2382,12 @@ void HologramRoom::StartRecording()
    PLOGI << "Recording a hologram of '" << m_source->name << "', " << m_parts.size() << " parts" << (m_displayPart ? ", display '" + m_displayPart->GetName() + '\'' : ", no display"s);
 }
 
+float HologramRoom::GetUnlitLevel(const Primitive* const primitive) const
+{
+   const float unlit = clamp(primitive->m_d.m_disableLightingTop, 0.f, 5000.f);
+   return 2.f * unlit + max(0.f, 1.f - unlit) * (m_surfaceLight - m_environmentLight) + m_environmentLight;
+}
+
 float HologramRoom::GetLevel(const RecordedPart& recorded) const
 {
    const auto withLightmap = [&recorded](const float alpha)
@@ -2402,8 +2409,7 @@ float HologramRoom::GetLevel(const RecordedPart& recorded) const
          const float alpha = max(0.f, withLightmap(primitive->m_d.m_alpha) * 0.01f);
          return alpha * alpha; // The color is already multiplied by the opacity, see Primitive::Render
       }
-      const float unlit = clamp(primitive->m_d.m_disableLightingTop, 0.f, 5000.f); // The opacity is recorded apart
-      return 2.f * unlit + max(0.f, 1.f - unlit) * (m_surfaceLight - m_environmentLight) + m_environmentLight;
+      return GetUnlitLevel(primitive); // The opacity is recorded apart
    }
    case PartKind::Flasher:
    {
@@ -3002,6 +3008,14 @@ int HologramRoom::CaptureBackglass(const float width, const float height, float&
 bool HologramRoom::Capture()
 {
    const uint64_t start = usec();
+   if (m_captured == 0)
+   {
+      m_litLightmaps.clear();
+      for (const RecordedPart& recorded : m_parts)
+         if (recorded.kind == PartKind::Primitive && recorded.additive && !recorded.levels.empty() && *std::ranges::max_element(recorded.levels) > 0.0001f)
+            if (const string name = lowerCase(recorded.part->GetName()); name.starts_with("lm_"))
+               m_litLightmaps.push_back(name);
+   }
    while (m_captured < m_parts.size())
    {
       CapturePart(m_parts[m_captured++]);
@@ -3126,7 +3140,7 @@ void HologramRoom::CapturePart(RecordedPart& recorded)
    PinTable* const table = m_player->m_ptable;
    const PartGroupData::SpaceReference space = part->GetPartGroup() ? part->GetPartGroup()->GetReferenceSpace() : PartGroupData::SpaceReference::SR_PLAYFIELD;
    const Matrix3D toHologram = m_player->m_vrDevice->GetSpaceToTracking(space) * m_toHologram;
-   const float average = recorded.levels.empty() ? 1.f : std::accumulate(recorded.levels.begin(), recorded.levels.end(), 0.f) / static_cast<float>(recorded.levels.size());
+   float average = recorded.levels.empty() ? 1.f : std::accumulate(recorded.levels.begin(), recorded.levels.end(), 0.f) / static_cast<float>(recorded.levels.size());
 
    switch (recorded.kind)
    {
@@ -3169,9 +3183,28 @@ void HologramRoom::CapturePart(RecordedPart& recorded)
       }
       else
       {
-         if (average <= 0.f)
-            return;
          const Material* const material = table->GetMaterial(primitive->m_d.m_szMaterial);
+         const auto logHidden = [&](const char* const reason, const bool isKept)
+         {
+            mesh.UpdateBounds();
+            if ((mesh.m_maxAABound - mesh.m_minAABound).Length() > 100.f)
+               PLOGI << std::format("Hologram part '{}' is {} while recording, {} (visible now: {}, opacity {:.3f}, material '{}' opacity {:.3f} {})", primitive->GetName(), reason, isKept ? "but kept as its lights are" : "skipped", primitive->m_d.m_visible, primitive->m_d.m_alpha,
+                  material->m_name, material->m_fOpacity, material->m_bOpacityActive ? "active" : "not active");
+         };
+         if (!material->m_bOpacityActive)
+            std::ranges::fill(recorded.alphas, 1.f); // The player then ignores the opacity of the part
+         if (const bool isHidden = average <= 0.f; isHidden || std::ranges::all_of(recorded.alphas, [](const float alpha) { return alpha <= 0.001f; }))
+         {
+            // Baked parts (BM_part) are drawn with their baked lights (LM_light_part), which are only a glow without them: keep the part if its lights were seen
+            const string name = lowerCase(primitive->GetName());
+            const bool hasLights = name.starts_with("bm_") && std::ranges::any_of(m_litLightmaps, [suffix = name.substr(2)](const string& lightmap) { return lightmap.ends_with(suffix); });
+            logHidden(isHidden ? "not visible" : "transparent", hasLights);
+            if (!hasLights)
+               return;
+            average = GetUnlitLevel(primitive);
+            std::ranges::fill(target.levels, average);
+            std::ranges::fill(recorded.alphas, 1.f);
+         }
          // Only lit by the room: keep how much it is, and not how bright the room was
          const float peak = *std::ranges::max_element(target.levels), room = max(m_surfaceLight, 0.0001f);
          // Parts which are a bit lit by themselves too, as they still have reflections and shadows. But not the ones which are used as lamps

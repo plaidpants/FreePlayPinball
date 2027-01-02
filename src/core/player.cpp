@@ -3779,7 +3779,13 @@ bool Player::IsVRRoomPart(const IEditable *editable)
             m_vrRoomParts.insert(part);
             continue;
          }
+         if (const string lname = lowerCase(part->GetName()); part->GetItemType() == ItemTypeEnum::eItemPrimitive && (lname.starts_with("phours") || lname.starts_with("pminutes") || lname.starts_with("pseconds")))
+         {
+            m_vrRoomParts.insert(part); // Same clock, with the names of the script it was made with
+            continue;
+         }
          bounds.clear();
+         bool isBuiltin = false;
          if (part->GetItemType() == ItemTypeEnum::eItemFlasher)
          {
             // Flashers do not report bounding vertices
@@ -3797,6 +3803,13 @@ bool Player::IsVRRoomPart(const IEditable *editable)
                bounds.push_back(corner);
             }
          }
+         else if (Primitive *const primitive = part->GetItemType() == ItemTypeEnum::eItemPrimitive ? static_cast<Primitive *>(part) : nullptr; primitive && !primitive->m_d.m_use3DMesh)
+         {
+            // Simple shapes do not report bounding vertices either. They are only hidden when they are clearly not a part of the machine, as the cabinet we add is made of them
+            isBuiltin = true;
+            if (primitive->m_d.m_visible)
+               primitive->GetPlacedVertices(bounds);
+         }
          else
             part->GetBoundingVertices(bounds, nullptr);
          if (bounds.empty())
@@ -3813,9 +3826,9 @@ bool Player::IsVRRoomPart(const IEditable *editable)
                highZ = max(highZ, v.z);
             }
             const float tableLen = max(m_ptable->m_bottom - m_ptable->m_top, 1.f);
-            if ((highX - lowX) > 2.2f * width || (highY - lowY) > 2.0f * tableLen
+            if (!isBuiltin && ((highX - lowX) > 2.2f * width || (highY - lowY) > 2.0f * tableLen
                || highY < m_ptable->m_top - 0.55f * width
-               || highZ < -m_ptable->m_groundToLockbarHeight - 50.f)
+               || highZ < -m_ptable->m_groundToLockbarHeight - 50.f))
             {
                m_vrRoomParts.insert(part);
                if (nSigns++ < 12)
